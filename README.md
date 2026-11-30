@@ -11,3 +11,17 @@ ReviewGuard 旨在审查代码变更，并为每条发现提供可追溯的代�
 将 `.env.example` 复制为本地 `.env`。在本地 `.env` 填入百炼 API Key 和对应地域的基础地址，地址以 `/compatible-mode/v1` 结尾。仓库中的 `.env.example` 保留空的 API Key 字段，`.env` 由 Git 忽略。
 
 通过 `uv run --env-file .env` 启动使用模型客户端的 Python 程序。
+
+## 开发与检查
+
+使用 Python 3.12、uv 和 Git。在 macOS 或 Linux 上执行：
+
+```sh
+uv sync --locked
+uv run --locked ruff check .
+uv run --locked ruff format --check .
+uv run --locked pytest -q -W error
+uv build
+```
+
+Phase 00 工程底座提供配置、Git 和百炼适配器的装配入口 `reviewguard.bootstrap.build_review_resources`。该包可以在无真实凭据的环境导入并运行离线测试。模型调用前，从本地环境提供百炼配置。代码分层和工程约定见 [AGENTS.md](AGENTS.md)。
