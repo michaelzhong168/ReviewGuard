@@ -19,6 +19,7 @@ from reviewguard.llm import (
 
 
 FAKE_KEY = "fake-review-key"
+WORKSPACE_ID = "llm-test-workspace"
 PROMPT = "用中文回答"
 
 
@@ -32,27 +33,28 @@ def request_and_response(monkeypatch: pytest.MonkeyPatch) -> tuple[Mock, Mock]:
     return connect, response
 
 
-def generate() -> LLMResult:
+def generate(workspace_id: str = WORKSPACE_ID) -> LLMResult:
     config = load_config(
         overrides={
             "REVIEWGUARD_API_KEY": FAKE_KEY,
             "REVIEWGUARD_TIMEOUT_SECONDS": "2.5",
         }
     )
-    return generate_text(config, model="test-model", prompt=PROMPT)
+    return generate_text(
+        config, workspace_id=workspace_id, model="qwen4-max", prompt=PROMPT
+    )
 
 
 def completed(usage: dict[str, object] | None = None) -> dict[str, object]:
     return {
-        "status": "completed",
-        "output": [
-            {"type": "reasoning", "summary": []},
+        "choices": [
             {
-                "type": "message",
-                "content": [
-                    {"type": "output_text", "text": "你"},
-                    {"type": "output_text", "text": "好"},
-                ],
+                "finish_reason": "stop",
+                "message": {
+                    "role": "assistant",
+                    "content": "你好",
+                    "reasoning_content": "内部思考",
+                },
             },
         ],
         "usage": usage,
@@ -62,20 +64,22 @@ def completed(usage: dict[str, object] | None = None) -> dict[str, object]:
 def test_sends_request_and_returns_text_with_usage(request_and_response) -> None:
     connect, response = request_and_response
     response.read.return_value = json.dumps(
-        completed({"input_tokens": 5, "output_tokens": 2, "total_tokens": 7})
+        completed({"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7})
     ).encode()
 
     assert generate() == LLMResult("你好", TokenUsage(5, 2, 7))
 
-    connect.assert_called_once_with("api.openai.com", timeout=2.5)
+    connect.assert_called_once_with(
+        f"{WORKSPACE_ID}.cn-beijing.maas.aliyuncs.com", timeout=2.5
+    )
     connection = connect.return_value
     connection.request.assert_called_once()
     request = connection.request.call_args
-    assert request.args == ("POST", "/v1/responses")
+    assert request.args == ("POST", "/compatible-mode/v1/chat/completions")
     assert json.loads(request.kwargs["body"]) == {
-        "model": "test-model",
-        "input": PROMPT,
-        "store": False,
+        "model": "qwen4-max",
+        "messages": [{"role": "user", "content": PROMPT}],
+        "stream": False,
     }
     assert request.kwargs["headers"] == {
         "Authorization": f"Bearer {FAKE_KEY}",
@@ -132,10 +136,10 @@ def test_connection_failure_is_redacted(request_and_response) -> None:
     assert FAKE_KEY not in "".join(traceback.format_exception(error.value))
 
 
-def test_failed_response_status_is_a_service_error(request_and_response) -> None:
+def test_error_envelope_is_a_service_error(request_and_response) -> None:
     _, response = request_and_response
     response.read.return_value = json.dumps(
-        {"status": "failed", "error": {"message": FAKE_KEY}}
+        {"error": {"message": FAKE_KEY}}
     ).encode()
 
     with pytest.raises(LLMRequestError) as error:
@@ -151,14 +155,15 @@ def test_failed_response_status_is_a_service_error(request_and_response) -> None
         b"\xff",
         b"[]",
         b"{}",
-        b'{"status":"incomplete","output":[]}',
-        b'{"status":"completed","output":[null]}',
-        b'{"status":"completed","output":[{"type":"message","content":null}]}',
-        b'{"status":"completed","output":[{"type":"message","content":[{"type":"refusal"}]}]}',
-        b'{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":8}]}]}',
-        json.dumps(completed({"input_tokens": True, "output_tokens": 2, "total_tokens": 3})).encode(),
-        json.dumps(completed({"input_tokens": 5, "output_tokens": -1, "total_tokens": 4})).encode(),
-        json.dumps(completed({"input_tokens": 5})).encode(),
+        b'{"choices":[]}',
+        b'{"choices":[null]}',
+        b'{"choices":[{"finish_reason":"length","message":{"content":"partial"}}]}',
+        b'{"choices":[{"finish_reason":"stop","message":null}]}',
+        b'{"choices":[{"finish_reason":"stop","message":{"content":" "}}]}',
+        b'{"choices":[{"finish_reason":"stop","message":{"content":8}}]}',
+        json.dumps(completed({"prompt_tokens": True, "completion_tokens": 2, "total_tokens": 3})).encode(),
+        json.dumps(completed({"prompt_tokens": 5, "completion_tokens": -1, "total_tokens": 4})).encode(),
+        json.dumps(completed({"prompt_tokens": 5})).encode(),
     ],
 )
 def test_rejects_invalid_response(request_and_response, body: bytes) -> None:
@@ -169,3 +174,13 @@ def test_rejects_invalid_response(request_and_response, body: bytes) -> None:
         generate()
 
     assert FAKE_KEY not in "".join(traceback.format_exception(error.value))
+
+
+@pytest.mark.parametrize("workspace_id", ["", "-bad", "bad-", "other.example", "bad/host"])
+def test_invalid_workspace_never_sends_request(request_and_response, workspace_id: str) -> None:
+    connect, _ = request_and_response
+
+    with pytest.raises(ValueError, match="业务空间 ID"):
+        generate(workspace_id)
+
+    connect.assert_not_called()
