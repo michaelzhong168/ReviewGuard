@@ -25,15 +25,15 @@ class ReviewConfig:
 def load_config(*, overrides: Mapping[str, str] | None = None) -> ReviewConfig:
     """按显式覆盖、进程环境变量、默认值的优先级加载配置。
 
-    REVIEWGUARD_API_KEY 去除首尾空白后必须非空。
+    DASHSCOPE_API_KEY 去除首尾空白后必须非空。
     REVIEWGUARD_TIMEOUT_SECONDS 必须是有限正数，默认为 30 秒。
     LLM_BASE_URL 提供完整的模型服务地址。
     缺少必填配置或配置值无效时抛出 ConfigError。
     """
     values = ChainMap(overrides or {}, os.environ)
-    api_key = values.get("REVIEWGUARD_API_KEY", "").strip()
+    api_key = values.get("DASHSCOPE_API_KEY", "").strip()
     if not api_key:
-        raise ConfigError("REVIEWGUARD_API_KEY 必须为非空字符串")
+        raise ConfigError("DASHSCOPE_API_KEY 必须为非空字符串")
 
     base_url = values.get("LLM_BASE_URL", "")
 

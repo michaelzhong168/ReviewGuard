@@ -15,7 +15,7 @@ def test_assembled_resources_use_git_and_model_sdk(
     resources = build_review_resources(
         repository_path,
         overrides={
-            "REVIEWGUARD_API_KEY": "fake-key",
+            "DASHSCOPE_API_KEY": "fake-key",
             "LLM_BASE_URL": "https://example.invalid/compatible-mode/v1",
         },
     )

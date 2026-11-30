@@ -8,7 +8,7 @@ ReviewGuard 旨在审查代码变更，并为每条发现提供可追溯的代�
 
 ## 配置百炼
 
-将 `.env.example` 复制为本地 `.env`。在本地 `.env` 填入百炼 API Key，并将对应地域以 `/compatible-mode/v1` 结尾的基础地址写入 `LLM_BASE_URL`。仓库中的 `.env.example` 保留空的 API Key 字段，`.env` 由 Git 忽略。
+将 `.env.example` 复制为本地 `.env`。在本地 `.env` 将百炼 API Key 写入 `DASHSCOPE_API_KEY`，并将对应地域以 `/compatible-mode/v1` 结尾的基础地址写入 `LLM_BASE_URL`。仓库中的 `.env.example` 保留空的 API Key 字段，`.env` 由 Git 忽略。
 
 通过 `uv run --env-file .env` 启动使用模型客户端的 Python 程序。
 

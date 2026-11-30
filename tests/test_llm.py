@@ -27,7 +27,7 @@ PROMPT = "用中文回答"
 def generate() -> LLMResult:
     config = load_config(
         overrides={
-            "REVIEWGUARD_API_KEY": FAKE_KEY,
+            "DASHSCOPE_API_KEY": FAKE_KEY,
             "LLM_BASE_URL": BASE_URL,
             "REVIEWGUARD_TIMEOUT_SECONDS": "2.5",
         }
@@ -166,7 +166,7 @@ def test_missing_base_url_never_sends_request(
     transport: Mock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("LLM_BASE_URL", raising=False)
-    config = load_config(overrides={"REVIEWGUARD_API_KEY": FAKE_KEY})
+    config = load_config(overrides={"DASHSCOPE_API_KEY": FAKE_KEY})
 
     with pytest.raises(ConfigError, match="LLM_BASE_URL"):
         generate_text(config, model="qwen4-max", prompt=PROMPT)
@@ -201,7 +201,7 @@ def test_invalid_sdk_url_fails_without_exposing_raw_value(transport: Mock) -> No
     sensitive = "synthetic-sensitive-port"
     config = load_config(
         overrides={
-            "REVIEWGUARD_API_KEY": FAKE_KEY,
+            "DASHSCOPE_API_KEY": FAKE_KEY,
             "LLM_BASE_URL": f"https://example.invalid:{sensitive}/compatible-mode/v1",
         }
     )

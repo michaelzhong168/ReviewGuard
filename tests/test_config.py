@@ -7,7 +7,7 @@ import pytest
 
 from reviewguard.config.settings import ConfigError, load_config
 
-API_KEY = "REVIEWGUARD_API_KEY"
+API_KEY = "DASHSCOPE_API_KEY"
 TIMEOUT = "REVIEWGUARD_TIMEOUT_SECONDS"
 BASE_URL = "LLM_BASE_URL"
 FAKE_KEY = "fake-review-key"
