@@ -39,7 +39,12 @@ def test_review_models_round_trip(
         (ReviewOutput, {"findings": ("发现",)}, ("findings",), "list_type"),
         (ReviewOutput, {"findings": ["有效", 1]}, ("findings", 1), "string_type"),
         (ReviewOutput, {"findings": [""]}, ("findings", 0), "string_pattern_mismatch"),
-        (ReviewOutput, {"findings": [" \t\n"]}, ("findings", 0), "string_pattern_mismatch"),
+        (
+            ReviewOutput,
+            {"findings": [" \t\n"]},
+            ("findings", 0),
+            "string_pattern_mismatch",
+        ),
         (ReviewOutput, {"findings": [], "typo": []}, ("typo",), "extra_forbidden"),
     ],
 )

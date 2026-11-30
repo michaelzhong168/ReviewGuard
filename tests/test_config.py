@@ -7,7 +7,6 @@ import pytest
 
 from reviewguard.config import ConfigError, load_config
 
-
 API_KEY = "REVIEWGUARD_API_KEY"
 TIMEOUT = "REVIEWGUARD_TIMEOUT_SECONDS"
 BASE_URL = "REVIEWGUARD_BASE_URL"
@@ -43,10 +42,14 @@ def test_overrides_take_precedence_per_field(monkeypatch: pytest.MonkeyPatch) ->
     assert os.environ[API_KEY] == FAKE_KEY
 
 
-def test_model_base_url_uses_environment_and_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_model_base_url_uses_environment_and_overrides(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv(API_KEY, FAKE_KEY)
     monkeypatch.setenv(BASE_URL, f" {BEIJING_URL} ")
-    singapore_url = "https://llm-example.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1/"
+    singapore_url = (
+        "https://llm-example.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1/"
+    )
 
     assert load_config().base_url == BEIJING_URL
     assert load_config(overrides={BASE_URL: singapore_url}).base_url == singapore_url
@@ -61,6 +64,7 @@ def test_model_base_url_uses_environment_and_overrides(monkeypatch: pytest.Monke
         "https://name:key@example.invalid",
         "https://example.invalid/path?token=value",
         "https://example.invalid/path#fragment",
+        "https://example.invalid:synthetic-invalid-port/compatible-mode/v1",
     ],
 )
 def test_invalid_base_url_is_rejected(value: str) -> None:

@@ -6,7 +6,6 @@ from unittest.mock import Mock
 
 import httpx
 import pytest
-from openai import DefaultHttpxClient
 
 from reviewguard.config import ConfigError, load_config
 from reviewguard.llm import (
@@ -18,23 +17,11 @@ from reviewguard.llm import (
     generate_text,
 )
 
-
 FAKE_KEY = "fake-review-key"
-BASE_URL = "https://llm-test-workspace.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"
+BASE_URL = (
+    "https://llm-test-workspace.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"
+)
 PROMPT = "用中文回答"
-
-
-@pytest.fixture
-def transport(monkeypatch: pytest.MonkeyPatch) -> Mock:
-    handle_request = Mock()
-
-    def build_client(**kwargs: bool) -> httpx.Client:
-        return DefaultHttpxClient(
-            transport=httpx.MockTransport(handle_request), **kwargs
-        )
-
-    monkeypatch.setattr("reviewguard.llm.DefaultHttpxClient", build_client)
-    return handle_request
 
 
 def generate() -> LLMResult:
@@ -66,7 +53,8 @@ def completed(usage: dict[str, object] | None = None) -> dict[str, object]:
 
 def test_sends_request_and_returns_text_with_usage(transport: Mock) -> None:
     transport.return_value = httpx.Response(
-        200, json=completed({"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7})
+        200,
+        json=completed({"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7}),
     )
 
     assert generate() == LLMResult("你好", TokenUsage(5, 2, 7))
@@ -154,8 +142,14 @@ def test_error_envelope_is_a_service_error(transport: Mock) -> None:
         b'{"choices":[{"finish_reason":"stop","message":null}]}',
         b'{"choices":[{"finish_reason":"stop","message":{"content":" "}}]}',
         b'{"choices":[{"finish_reason":"stop","message":{"content":8}}]}',
-        json.dumps(completed({"prompt_tokens": True, "completion_tokens": 2, "total_tokens": 3})).encode(),
-        json.dumps(completed({"prompt_tokens": 5, "completion_tokens": -1, "total_tokens": 4})).encode(),
+        json.dumps(
+            completed(
+                {"prompt_tokens": True, "completion_tokens": 2, "total_tokens": 3}
+            )
+        ).encode(),
+        json.dumps(
+            completed({"prompt_tokens": 5, "completion_tokens": -1, "total_tokens": 4})
+        ).encode(),
         json.dumps(completed({"prompt_tokens": 5})).encode(),
     ],
 )
@@ -178,3 +172,26 @@ def test_missing_base_url_never_sends_request(
         generate_text(config, model="qwen4-max", prompt=PROMPT)
 
     transport.assert_not_called()
+
+
+def test_sdk_does_not_inherit_openai_headers_or_log_payload(
+    transport: Mock, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv("OPENAI_ORG_ID", "synthetic-org")
+    monkeypatch.setenv("OPENAI_PROJECT_ID", "synthetic-project")
+    monkeypatch.setenv(
+        "OPENAI_CUSTOM_HEADERS",
+        "Authorization: Bearer synthetic-other-key\nX-Synthetic-Audit: demo",
+    )
+    caplog.set_level("DEBUG", logger="openai")
+    transport.return_value = httpx.Response(200, json=completed())
+
+    generate()
+
+    headers = transport.call_args.args[0].headers
+    assert headers["Authorization"] == f"Bearer {FAKE_KEY}"
+    assert "OpenAI-Organization" not in headers
+    assert "OpenAI-Project" not in headers
+    assert "X-Synthetic-Audit" not in headers
+    assert PROMPT not in caplog.text
+    assert FAKE_KEY not in caplog.text

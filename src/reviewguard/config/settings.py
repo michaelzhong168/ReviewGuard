@@ -63,12 +63,17 @@ def _read_base_url(value: str | None) -> str | None:
             url.scheme == "https"
             and url.hostname
             and url.username is None
+            and (url.port is None or url.port > 0)
             and "?" not in base_url
             and "#" not in base_url
-            and not any(character.isspace() for character in base_url)
+            and not any(
+                ord(character) <= 32 or ord(character) == 127 for character in base_url
+            )
         ):
             return base_url
     except ValueError:
         pass
 
-    raise ConfigError("REVIEWGUARD_BASE_URL 必须为不含凭据、查询参数或片段的 HTTPS 地址")
+    raise ConfigError(
+        "REVIEWGUARD_BASE_URL 必须为不含凭据、查询参数或片段的 HTTPS 地址"
+    )
