@@ -5,11 +5,15 @@ description = "Agentic Code Review & Verification"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "openai>=2,<3",
     "pydantic>=2,<3",
 ]
 
 [dependency-groups]
-dev = ["pytest"]
+dev = [
+    "httpx>=0.28,<1",
+    "pytest",
+]
 
 [build-system]
 requires = ["hatchling"]

@@ -1,10 +1,15 @@
-"""发起单次 阿里云百炼文本请求并读取模型用量。"""
+"""发起单次阿里云百炼文本请求并读取模型用量。"""
 
-import json
 import re
-from contextlib import closing
 from dataclasses import dataclass
-from http.client import HTTPException, HTTPSConnection
+
+from openai import (
+    APIConnectionError,
+    APIStatusError,
+    APITimeoutError,
+    DefaultHttpxClient,
+    OpenAI,
+)
 
 from reviewguard.config import ReviewConfig
 
@@ -44,37 +49,29 @@ def generate_text(
     """通过百炼华北 2（北京）业务空间同步生成文本。"""
     if not re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", workspace_id):
         raise ValueError("百炼业务空间 ID 必须为有效的 DNS 标签")
-    host = f"{workspace_id}.cn-beijing.maas.aliyuncs.com"
-    body = json.dumps(
-        {
-            "model": model,
-            "messages": [{"role": "user", "content": prompt}],
-            "stream": False,
-        }
-    ).encode("utf-8")
-    headers = {
-        "Authorization": f"Bearer {config.api_key.get_secret_value()}",
-        "Content-Type": "application/json",
-    }
-
+    base_url = f"https://{workspace_id}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
     try:
-        with closing(
-            HTTPSConnection(host, timeout=config.timeout_seconds)
-        ) as connection:
-            connection.request(
-                "POST", "/compatible-mode/v1/chat/completions", body=body, headers=headers
+        with OpenAI(
+            api_key=config.api_key.get_secret_value(),
+            base_url=base_url,
+            timeout=config.timeout_seconds,
+            max_retries=0,
+            http_client=DefaultHttpxClient(follow_redirects=False, trust_env=False),
+        ) as client:
+            response = client.chat.completions.with_raw_response.create(
+                model=model,
+                messages=[{"role": "user", "content": prompt}],
+                stream=False,
             )
-            with closing(connection.getresponse()) as response:
-                if not 200 <= response.status < 300:
-                    raise LLMRequestError(f"模型服务返回 HTTP {response.status}")
-                raw_response = response.read()
-    except TimeoutError:
+    except APITimeoutError:
         raise LLMTimeoutError("模型请求超时") from None
-    except (OSError, HTTPException, ValueError):
+    except APIStatusError as error:
+        raise LLMRequestError(f"模型服务返回 HTTP {error.status_code}") from None
+    except APIConnectionError:
         raise LLMRequestError("模型 HTTPS 请求失败") from None
 
     try:
-        payload = json.loads(raw_response)
+        payload = response.http_response.json()
     except (ValueError, RecursionError):
         raise LLMResponseError("模型响应含有无效的 JSON") from None
 
