@@ -1,0 +1,84 @@
+"""验证配置加载的优先级、校验和脱敏行为。"""
+
+import logging
+import os
+
+import pytest
+
+from reviewguard.config import ConfigError, load_config
+
+
+API_KEY = "REVIEWGUARD_API_KEY"
+TIMEOUT = "REVIEWGUARD_TIMEOUT_SECONDS"
+FAKE_KEY = "fake-review-key"
+
+
+def test_loads_environment_at_call_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(API_KEY, f" {FAKE_KEY} ")
+    monkeypatch.delenv(TIMEOUT, raising=False)
+
+    config = load_config()
+    assert config.api_key.get_secret_value() == FAKE_KEY
+    assert config.timeout_seconds == 30.0
+
+    monkeypatch.setenv(TIMEOUT, "2.5")
+    assert load_config().timeout_seconds == 2.5
+    assert config.timeout_seconds == 30.0
+
+
+def test_overrides_take_precedence_per_field(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(API_KEY, FAKE_KEY)
+    monkeypatch.setenv(TIMEOUT, "6")
+
+    config = load_config(overrides={API_KEY: "fake-override-key"})
+    assert config.api_key.get_secret_value() == "fake-override-key"
+    assert config.timeout_seconds == 6.0
+
+    config = load_config(overrides={TIMEOUT: "4.5"})
+    assert config.api_key.get_secret_value() == FAKE_KEY
+    assert config.timeout_seconds == 4.5
+    assert os.environ[TIMEOUT] == "6"
+    assert os.environ[API_KEY] == FAKE_KEY
+
+
+def test_missing_key_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(API_KEY, raising=False)
+    with pytest.raises(ConfigError, match=API_KEY):
+        load_config()
+
+
+@pytest.mark.parametrize("value", ["", " \t"])
+def test_blank_key_override_is_rejected(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv(API_KEY, FAKE_KEY)
+    with pytest.raises(ConfigError, match=API_KEY):
+        load_config(overrides={API_KEY: value})
+
+
+@pytest.mark.parametrize("value", ["", "0", "-1", "NaN", "inf", "fake-invalid-value"])
+def test_invalid_timeout_is_rejected(value: str) -> None:
+    with pytest.raises(ConfigError, match=TIMEOUT):
+        load_config(overrides={API_KEY: FAKE_KEY, TIMEOUT: value})
+
+
+def test_logs_hide_credentials_and_invalid_values(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(TIMEOUT, raising=False)
+    config = load_config(overrides={API_KEY: FAKE_KEY})
+    logger = logging.getLogger(__name__)
+    logger.warning("config=%s repr=%r key=%s", config, config, config.api_key)
+
+    invalid_value = "fake-sensitive-invalid-value"
+    try:
+        load_config(overrides={API_KEY: FAKE_KEY, TIMEOUT: invalid_value})
+    except ConfigError:
+        logger.exception("配置加载失败")
+    else:
+        pytest.fail("应拒绝无效的超时值")
+
+    assert FAKE_KEY not in caplog.text
+    assert invalid_value not in caplog.text
+    assert "**********" in caplog.text
+    assert TIMEOUT in caplog.text
