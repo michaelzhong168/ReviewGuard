@@ -4,7 +4,9 @@ version = "0.0.0"
 description = "Agentic Code Review & Verification"
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "pydantic>=2,<3",
+]
 
 [dependency-groups]
 dev = ["pytest"]
