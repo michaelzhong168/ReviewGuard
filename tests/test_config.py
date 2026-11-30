@@ -5,12 +5,13 @@ import os
 
 import pytest
 
-from reviewguard.config import ConfigError, load_config
+from reviewguard.config.settings import ConfigError, load_config
 
-
-API_KEY = "REVIEWGUARD_API_KEY"
+API_KEY = "DASHSCOPE_API_KEY"
 TIMEOUT = "REVIEWGUARD_TIMEOUT_SECONDS"
+BASE_URL = "LLM_BASE_URL"
 FAKE_KEY = "fake-review-key"
+BEIJING_URL = "https://llm-example.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
 
 
 def test_loads_environment_at_call_time(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -39,6 +40,34 @@ def test_overrides_take_precedence_per_field(monkeypatch: pytest.MonkeyPatch) ->
     assert config.timeout_seconds == 4.5
     assert os.environ[TIMEOUT] == "6"
     assert os.environ[API_KEY] == FAKE_KEY
+
+
+def test_model_base_url_uses_environment_and_overrides(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(API_KEY, FAKE_KEY)
+    monkeypatch.setenv(BASE_URL, f" {BEIJING_URL} ")
+    singapore_url = (
+        "https://llm-example.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1/"
+    )
+
+    assert load_config().base_url == BEIJING_URL
+    assert load_config(overrides={BASE_URL: singapore_url}).base_url == singapore_url
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "http://localhost:8080/compatible-mode/v1",
+        "https://example.invalid:8443/compatible-mode/v1/",
+    ],
+)
+def test_base_url_accepts_http_and_https_with_explicit_port(value: str) -> None:
+    assert load_config(overrides={API_KEY: FAKE_KEY, BASE_URL: value}).base_url == value
+
+
+def test_blank_model_url_is_unconfigured() -> None:
+    assert load_config(overrides={API_KEY: FAKE_KEY, BASE_URL: " "}).base_url is None
 
 
 def test_missing_key_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:

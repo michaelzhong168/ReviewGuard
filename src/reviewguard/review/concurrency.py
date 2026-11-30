@@ -32,6 +32,8 @@ async def run_bounded[T](
 
     async with asyncio.timeout(timeout):
         async with asyncio.TaskGroup() as group:
-            tasks = [group.create_task(run_operation(operation)) for operation in operations]
+            tasks = [
+                group.create_task(run_operation(operation)) for operation in operations
+            ]
 
     return [task.result() for task in tasks]
