@@ -5,3 +5,7 @@ Agentic Code Review & Verification
 ReviewGuard 旨在审查代码变更，并为每条发现提供可追溯的代码证据和验证结果，供开发者审核。
 
 当前处于开发准备阶段。项目规划随初始化包放在本地 `docs/`。在该目录可用时，从 `docs/PROGRESS.md` 和 `docs/ROADMAP.md` 开始。开发和人工审核约定见 [AGENTS.md](AGENTS.md)。
+
+## 配置百炼
+
+将 `.env.example` 复制为 `.env`，填入百炼 API Key 和对应地域的基础地址。基础地址以 `/compatible-mode/v1` 结尾。通过 `uv run --env-file .env` 启动使用模型客户端的 Python 程序。

@@ -5,6 +5,7 @@ from collections import ChainMap
 from collections.abc import Mapping
 from dataclasses import dataclass
 from math import isfinite
+from urllib.parse import urlsplit
 
 from pydantic import SecretStr
 
@@ -19,6 +20,7 @@ class ReviewConfig:
 
     api_key: SecretStr
     timeout_seconds: float
+    base_url: str | None = None
 
 
 def load_config(*, overrides: Mapping[str, str] | None = None) -> ReviewConfig:
@@ -26,6 +28,7 @@ def load_config(*, overrides: Mapping[str, str] | None = None) -> ReviewConfig:
 
     REVIEWGUARD_API_KEY 去除首尾空白后必须非空。
     REVIEWGUARD_TIMEOUT_SECONDS 必须是有限正数，默认为 30 秒。
+    REVIEWGUARD_BASE_URL 在发起模型调用时必填，填写完整的 HTTPS 基础地址。
     缺少必填配置或配置值无效时抛出 ConfigError。
     """
     values = ChainMap(overrides or {}, os.environ)
@@ -42,7 +45,30 @@ def load_config(*, overrides: Mapping[str, str] | None = None) -> ReviewConfig:
             return ReviewConfig(
                 api_key=SecretStr(api_key),
                 timeout_seconds=timeout_seconds,
+                base_url=_read_base_url(values.get("REVIEWGUARD_BASE_URL")),
             )
 
     # 转换异常可能包含原始值，仅报告规则，避免回溯输出原始值。
     raise ConfigError("REVIEWGUARD_TIMEOUT_SECONDS 必须为有限正数")
+
+
+def _read_base_url(value: str | None) -> str | None:
+    if value is None:
+        return None
+
+    base_url = value.strip()
+    try:
+        url = urlsplit(base_url)
+        if (
+            url.scheme == "https"
+            and url.hostname
+            and url.username is None
+            and "?" not in base_url
+            and "#" not in base_url
+            and not any(character.isspace() for character in base_url)
+        ):
+            return base_url
+    except ValueError:
+        pass
+
+    raise ConfigError("REVIEWGUARD_BASE_URL 必须为不含凭据、查询参数或片段的 HTTPS 地址")

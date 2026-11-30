@@ -1,6 +1,5 @@
 """发起单次阿里云百炼文本请求并读取模型用量。"""
 
-import re
 from dataclasses import dataclass
 
 from openai import (
@@ -11,7 +10,7 @@ from openai import (
     OpenAI,
 )
 
-from reviewguard.config import ReviewConfig
+from reviewguard.config import ConfigError, ReviewConfig
 
 
 class LLMRequestError(RuntimeError):
@@ -43,17 +42,15 @@ class LLMResult:
     usage: TokenUsage | None
 
 
-def generate_text(
-    config: ReviewConfig, *, workspace_id: str, model: str, prompt: str
-) -> LLMResult:
-    """通过百炼华北 2（北京）业务空间同步生成文本。"""
-    if not re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", workspace_id):
-        raise ValueError("百炼业务空间 ID 必须为有效的 DNS 标签")
-    base_url = f"https://{workspace_id}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+def generate_text(config: ReviewConfig, *, model: str, prompt: str) -> LLMResult:
+    """通过配置中的百炼基础地址同步生成文本。"""
+    if config.base_url is None:
+        raise ConfigError("模型调用需要配置 REVIEWGUARD_BASE_URL")
+
     try:
         with OpenAI(
             api_key=config.api_key.get_secret_value(),
-            base_url=base_url,
+            base_url=config.base_url,
             timeout=config.timeout_seconds,
             max_retries=0,
             http_client=DefaultHttpxClient(follow_redirects=False, trust_env=False),

@@ -8,7 +8,7 @@ import httpx
 import pytest
 from openai import DefaultHttpxClient
 
-from reviewguard.config import load_config
+from reviewguard.config import ConfigError, load_config
 from reviewguard.llm import (
     LLMRequestError,
     LLMResponseError,
@@ -20,7 +20,7 @@ from reviewguard.llm import (
 
 
 FAKE_KEY = "fake-review-key"
-WORKSPACE_ID = "llm-test-workspace"
+BASE_URL = "https://llm-test-workspace.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"
 PROMPT = "用中文回答"
 
 
@@ -37,16 +37,15 @@ def transport(monkeypatch: pytest.MonkeyPatch) -> Mock:
     return handle_request
 
 
-def generate(workspace_id: str = WORKSPACE_ID) -> LLMResult:
+def generate() -> LLMResult:
     config = load_config(
         overrides={
             "REVIEWGUARD_API_KEY": FAKE_KEY,
+            "REVIEWGUARD_BASE_URL": BASE_URL,
             "REVIEWGUARD_TIMEOUT_SECONDS": "2.5",
         }
     )
-    return generate_text(
-        config, workspace_id=workspace_id, model="qwen4-max", prompt=PROMPT
-    )
+    return generate_text(config, model="qwen4-max", prompt=PROMPT)
 
 
 def completed(usage: dict[str, object] | None = None) -> dict[str, object]:
@@ -75,10 +74,7 @@ def test_sends_request_and_returns_text_with_usage(transport: Mock) -> None:
     transport.assert_called_once()
     request = transport.call_args.args[0]
     assert request.method == "POST"
-    assert str(request.url) == (
-        f"https://{WORKSPACE_ID}.cn-beijing.maas.aliyuncs.com"
-        "/compatible-mode/v1/chat/completions"
-    )
+    assert str(request.url) == f"{BASE_URL}/chat/completions"
     assert json.loads(request.content) == {
         "model": "qwen4-max",
         "messages": [{"role": "user", "content": PROMPT}],
@@ -172,9 +168,13 @@ def test_rejects_invalid_response(transport: Mock, body: bytes) -> None:
     assert FAKE_KEY not in "".join(traceback.format_exception(error.value))
 
 
-@pytest.mark.parametrize("workspace_id", ["", "-bad", "bad-", "other.example", "bad/host"])
-def test_invalid_workspace_never_sends_request(transport: Mock, workspace_id: str) -> None:
-    with pytest.raises(ValueError, match="业务空间 ID"):
-        generate(workspace_id)
+def test_missing_base_url_never_sends_request(
+    transport: Mock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("REVIEWGUARD_BASE_URL", raising=False)
+    config = load_config(overrides={"REVIEWGUARD_API_KEY": FAKE_KEY})
+
+    with pytest.raises(ConfigError, match="REVIEWGUARD_BASE_URL"):
+        generate_text(config, model="qwen4-max", prompt=PROMPT)
 
     transport.assert_not_called()
