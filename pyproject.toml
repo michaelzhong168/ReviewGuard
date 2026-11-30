@@ -1,0 +1,14 @@
+[project]
+name = "reviewguard"
+version = "0.0.0"
+description = "Agentic Code Review & Verification"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = []
+
+[dependency-groups]
+dev = ["pytest"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
