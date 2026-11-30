@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from reviewguard.input import read_text_input
+from reviewguard.tools.filesystem import read_text_input
 
 
 def test_read_text_input_preserves_unicode_and_line_endings(tmp_path: Path) -> None:

@@ -3,7 +3,7 @@ import json
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from reviewguard.models import ReviewInput, ReviewOutput
+from reviewguard.schemas.review import ReviewInput, ReviewOutput
 
 
 @pytest.mark.parametrize(

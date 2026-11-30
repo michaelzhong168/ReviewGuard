@@ -3,7 +3,7 @@ from typing import Never
 
 import pytest
 
-from reviewguard.async_execution import run_bounded
+from reviewguard.review.concurrency import run_bounded
 
 
 def test_limits_concurrency_and_returns_results_in_input_order() -> None:

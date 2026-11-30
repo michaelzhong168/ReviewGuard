@@ -24,6 +24,6 @@
 ## 应用架构与工程规范
 
 - 入口 `cli/`、`api/`、`worker/` 共用 `review/` 的审查用例和 `schemas/` 的领域契约。`bootstrap.py` 装配配置与适配器。应用层通过明确接口使用适配器，供应商、框架和数据库类型留在接入模块。
-- 模型接入集中在 `models/`。通过 OpenAI Python SDK 调用阿里云百炼。配置层读取完整 `REVIEWGUARD_BASE_URL`、凭据和超时，适配器负责用量与错误映射。Git 查询集中在 `tools/git.py`，通过参数数组调用 Git CLI。
+- 模型接入集中在 `models/`。通过 OpenAI Python SDK 调用阿里云百炼。配置层读取完整 `LLM_BASE_URL`、凭据和超时，适配器负责用量与错误映射。Git 查询集中在 `tools/git.py`，通过参数数组调用 Git CLI。
 - 本地真实密钥写入 Git 忽略的 `.env`，由 `uv run --env-file .env` 注入。`.env.example` 的密钥字段保持空白。日志只保留运行所需的元数据，源代码、提示词和密钥不进入日志。
 - 用 `uv sync --locked` 安装项目。交付前从公开入口运行 README 的检查。Git 测试使用真实临时仓库，模型适配器测试使用真实 SDK 并替换网络传输。

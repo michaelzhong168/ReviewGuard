@@ -4,6 +4,7 @@ import logging
 from contextvars import ContextVar
 from dataclasses import dataclass
 
+from httpx import URL, InvalidURL
 from openai import (
     APIConnectionError,
     APIStatusError,
@@ -12,7 +13,7 @@ from openai import (
     OpenAI,
 )
 
-from reviewguard.config import ConfigError, ReviewConfig
+from reviewguard.config.settings import ConfigError, ReviewConfig
 
 
 class _BailianClient(OpenAI):
@@ -30,7 +31,7 @@ def _filter_sdk_log(record: logging.LogRecord) -> bool:
 
 
 class LLMRequestError(RuntimeError):
-    """HTTPS 请求失败，或服务报告生成失败。"""
+    """网络请求失败，或服务报告生成失败。"""
 
 
 class LLMTimeoutError(LLMRequestError):
@@ -61,7 +62,15 @@ class LLMResult:
 def generate_text(config: ReviewConfig, *, model: str, prompt: str) -> LLMResult:
     """通过配置中的百炼基础地址同步生成文本。"""
     if config.base_url is None:
-        raise ConfigError("模型调用需要配置 REVIEWGUARD_BASE_URL")
+        raise ConfigError("模型调用需要配置 LLM_BASE_URL")
+
+    try:
+        base_url = URL(config.base_url)
+    except InvalidURL:
+        raise ConfigError("LLM_BASE_URL 地址无效") from None
+
+    if base_url.userinfo or base_url.query or base_url.fragment:
+        raise ConfigError("LLM_BASE_URL 地址不得包含凭据、查询参数或片段")
 
     # SDK 的 DEBUG 记录可能包含请求内容。仅抑制当前审查调用的记录。
     logging.getLogger("openai._base_client").addFilter(_filter_sdk_log)
@@ -69,7 +78,7 @@ def generate_text(config: ReviewConfig, *, model: str, prompt: str) -> LLMResult
     try:
         with _BailianClient(
             api_key=config.api_key.get_secret_value(),
-            base_url=config.base_url,
+            base_url=base_url,
             timeout=config.timeout_seconds,
             max_retries=0,
             http_client=DefaultHttpxClient(follow_redirects=False, trust_env=False),
@@ -84,7 +93,7 @@ def generate_text(config: ReviewConfig, *, model: str, prompt: str) -> LLMResult
     except APIStatusError as error:
         raise LLMRequestError(f"模型服务返回 HTTP {error.status_code}") from None
     except APIConnectionError:
-        raise LLMRequestError("模型 HTTPS 请求失败") from None
+        raise LLMRequestError("模型网络请求失败") from None
     finally:
         _model_request_active.reset(log_scope)
 

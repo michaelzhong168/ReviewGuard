@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from reviewguard.config import ReviewConfig, load_config
+from reviewguard.config.settings import ReviewConfig, load_config
 from reviewguard.models.bailian import LLMResult, generate_text
 from reviewguard.tools.git import GitRepository
 

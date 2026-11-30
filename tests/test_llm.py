@@ -7,8 +7,8 @@ from unittest.mock import Mock
 import httpx
 import pytest
 
-from reviewguard.config import ConfigError, load_config
-from reviewguard.llm import (
+from reviewguard.config.settings import ConfigError, load_config
+from reviewguard.models.bailian import (
     LLMRequestError,
     LLMResponseError,
     LLMResult,
@@ -28,7 +28,7 @@ def generate() -> LLMResult:
     config = load_config(
         overrides={
             "REVIEWGUARD_API_KEY": FAKE_KEY,
-            "REVIEWGUARD_BASE_URL": BASE_URL,
+            "LLM_BASE_URL": BASE_URL,
             "REVIEWGUARD_TIMEOUT_SECONDS": "2.5",
         }
     )
@@ -165,10 +165,10 @@ def test_rejects_invalid_response(transport: Mock, body: bytes) -> None:
 def test_missing_base_url_never_sends_request(
     transport: Mock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.delenv("REVIEWGUARD_BASE_URL", raising=False)
+    monkeypatch.delenv("LLM_BASE_URL", raising=False)
     config = load_config(overrides={"REVIEWGUARD_API_KEY": FAKE_KEY})
 
-    with pytest.raises(ConfigError, match="REVIEWGUARD_BASE_URL"):
+    with pytest.raises(ConfigError, match="LLM_BASE_URL"):
         generate_text(config, model="qwen4-max", prompt=PROMPT)
 
     transport.assert_not_called()
@@ -195,3 +195,19 @@ def test_sdk_does_not_inherit_openai_headers_or_log_payload(
     assert "X-Synthetic-Audit" not in headers
     assert PROMPT not in caplog.text
     assert FAKE_KEY not in caplog.text
+
+
+def test_invalid_sdk_url_fails_without_exposing_raw_value(transport: Mock) -> None:
+    sensitive = "synthetic-sensitive-port"
+    config = load_config(
+        overrides={
+            "REVIEWGUARD_API_KEY": FAKE_KEY,
+            "LLM_BASE_URL": f"https://example.invalid:{sensitive}/compatible-mode/v1",
+        }
+    )
+
+    with pytest.raises(ConfigError, match="LLM_BASE_URL") as error:
+        generate_text(config, model="qwen4-max", prompt=PROMPT)
+
+    assert sensitive not in "".join(traceback.format_exception(error.value))
+    transport.assert_not_called()

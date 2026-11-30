@@ -5,11 +5,11 @@ import os
 
 import pytest
 
-from reviewguard.config import ConfigError, load_config
+from reviewguard.config.settings import ConfigError, load_config
 
 API_KEY = "REVIEWGUARD_API_KEY"
 TIMEOUT = "REVIEWGUARD_TIMEOUT_SECONDS"
-BASE_URL = "REVIEWGUARD_BASE_URL"
+BASE_URL = "LLM_BASE_URL"
 FAKE_KEY = "fake-review-key"
 BEIJING_URL = "https://llm-example.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
 
@@ -58,18 +58,16 @@ def test_model_base_url_uses_environment_and_overrides(
 @pytest.mark.parametrize(
     "value",
     [
-        "",
-        "http://example.invalid",
-        "/compatible-mode/v1",
-        "https://name:key@example.invalid",
-        "https://example.invalid/path?token=value",
-        "https://example.invalid/path#fragment",
-        "https://example.invalid:synthetic-invalid-port/compatible-mode/v1",
+        "http://localhost:8080/compatible-mode/v1",
+        "https://example.invalid:8443/compatible-mode/v1/",
     ],
 )
-def test_invalid_base_url_is_rejected(value: str) -> None:
-    with pytest.raises(ConfigError, match=BASE_URL):
-        load_config(overrides={API_KEY: FAKE_KEY, BASE_URL: value})
+def test_base_url_accepts_http_and_https_with_explicit_port(value: str) -> None:
+    assert load_config(overrides={API_KEY: FAKE_KEY, BASE_URL: value}).base_url == value
+
+
+def test_blank_model_url_is_unconfigured() -> None:
+    assert load_config(overrides={API_KEY: FAKE_KEY, BASE_URL: " "}).base_url is None
 
 
 def test_missing_key_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:

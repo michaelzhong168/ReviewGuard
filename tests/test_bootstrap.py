@@ -16,7 +16,7 @@ def test_assembled_resources_use_git_and_model_sdk(
         repository_path,
         overrides={
             "REVIEWGUARD_API_KEY": "fake-key",
-            "REVIEWGUARD_BASE_URL": "https://example.invalid/compatible-mode/v1",
+            "LLM_BASE_URL": "https://example.invalid/compatible-mode/v1",
         },
     )
     assert resources.repository.commit()
