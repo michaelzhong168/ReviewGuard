@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -62,3 +63,19 @@ def test_git_process_times_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setenv("PATH", str(tmp_path))
     with pytest.raises(GitTimeoutError):
         GitRepository(tmp_path, timeout_seconds=0.1)
+
+
+def test_total_git_budget_refuses_new_subprocess_after_expiry(
+    repository_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = Mock(return_value=10.0)
+    monkeypatch.setattr("reviewguard.tools.git.monotonic", clock)
+    repository = GitRepository(repository_path, total_timeout_seconds=1)
+
+    clock.return_value = 11.0
+    spawn = Mock()
+    monkeypatch.setattr("reviewguard.tools.git.subprocess.Popen", spawn)
+
+    with pytest.raises(GitTimeoutError, match="已到期"):
+        repository.capture_staged()
+    spawn.assert_not_called()

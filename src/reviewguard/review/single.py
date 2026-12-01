@@ -27,9 +27,9 @@ class CapturedDiff[T]:
 
 @dataclass(frozen=True)
 class PreparedPrompt[T]:
-    """提示构建结果及是否省略了待审查变更。"""
+    """提示构建结果。没有可发送的变更时 payload 为 None。"""
 
-    payload: T = field(repr=False)
+    payload: T | None = field(repr=False)
     omitted_changes: bool = False
 
 
@@ -118,6 +118,15 @@ def run_once[Changes, Prompt](
         stage = "prompt"
         prompt = build_prompt(captured.changes)
         remaining = remaining_seconds()
+        if prompt.payload is None:
+            return report(
+                ReviewStatus.PARTIAL,
+                issue=ReviewIssue(
+                    stage="prompt",
+                    code="no_reviewable_changes",
+                    message="差异中没有可纳入本次审查的文本变更",
+                ),
+            )
 
         stage = "model"
         result = generate(prompt.payload, remaining)
