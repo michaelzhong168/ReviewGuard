@@ -1,0 +1,27 @@
+{
+  "no_findings": {
+    "choices": [{"finish_reason": "stop", "message": {"content": "{\"findings\":[]}"}}]
+  },
+  "valid_findings": {
+    "choices": [{"finish_reason": "stop", "message": {"content": "{\"findings\":[{\"severity\":\"P2\",\"title\":\"空名称\",\"description\":\"名称为空时会生成空标题。\",\"location\":{\"path\":\"render.py\",\"side\":\"head\",\"start_line\":4,\"end_line\":5}},{\"severity\":\"P3\",\"title\":\"重复标签\",\"description\":\"已有标签时会追加同名标签。\",\"location\":{\"path\":\"labels.py\",\"side\":\"base\",\"start_line\":8,\"end_line\":8}}]}"}}],
+    "usage": {"prompt_tokens": 27, "completion_tokens": 88, "total_tokens": 115}
+  },
+  "invalid_fields": {
+    "choices": [{"finish_reason": "stop", "message": {"content": "{\"findings\":[{\"severity\":\"synthetic-private-response\"}]}"}}],
+    "usage": {"prompt_tokens": 27, "completion_tokens": 18, "total_tokens": 45}
+  },
+  "invalid_json": {
+    "choices": [{"finish_reason": "stop", "message": {"content": "```json\n{\"findings\":[]}\n``` synthetic-private-response"}}]
+  },
+  "truncated": {
+    "choices": [{"finish_reason": "length", "message": {"content": "{\"findings\":[]}"}}],
+    "usage": {"prompt_tokens": 27, "completion_tokens": 12, "total_tokens": 39}
+  },
+  "refused": {
+    "choices": [{"finish_reason": "stop", "message": {"content": null, "refusal": "synthetic-private-response"}}],
+    "usage": {"prompt_tokens": 27, "completion_tokens": 3, "total_tokens": 30}
+  },
+  "service_failure": {
+    "error": {"code": "ModelServiceFailed", "message": "synthetic-private-response"}
+  }
+}
