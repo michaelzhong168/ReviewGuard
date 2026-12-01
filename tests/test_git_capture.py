@@ -299,12 +299,17 @@ def test_gitlink_is_skipped_instead_of_mapping_commit_ids_as_lines(
     assert change.hunks == ()
 
 
-def test_absent_index_is_an_empty_snapshot(
-    repository_path: Path,
+@pytest.mark.parametrize("has_index", [False, True])
+def test_empty_index_is_an_empty_snapshot(
+    repository_path: Path, git_command: Callable[..., bytes], has_index: bool
 ) -> None:
-    (repository_path / ".git/index").unlink()
+    index = repository_path / ".git/index"
+    if has_index:
+        git_command("read-tree", "--empty")
+    else:
+        index.unlink()
     repository = GitRepository(repository_path)
     (deleted,) = repository.capture_staged().files
     assert deleted.operation is DiffOperation.DELETED
     assert repository.capture_unstaged().files == ()
-    assert not (repository_path / ".git/index").exists()
+    assert index.exists() == has_index
