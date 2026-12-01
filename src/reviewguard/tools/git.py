@@ -4,8 +4,20 @@ import math
 import os
 import selectors
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import monotonic
+from types import MappingProxyType
+
+from reviewguard.schemas.review import CommitSnapshot
+from reviewguard.tools.git_diff import (
+    FileDiff,
+    GitDiff,
+    GitFileVersion,
+    LocalSnapshot,
+    _parse_diff,
+)
 
 
 class GitError(RuntimeError):
@@ -26,6 +38,21 @@ class GitTimeoutError(GitError):
 
 class GitOutputLimitError(GitError):
     """单条 Git 命令的输出超过字节上限。"""
+
+
+class GitSnapshotChangedError(GitError):
+    """采集期间输入发生变化，调用方可重新采集。"""
+
+
+class GitIndexError(GitError):
+    """暂存区不能生成快照，例如含有未解决的合并冲突。"""
+
+
+@dataclass(frozen=True)
+class _IndexFile:
+    path: Path
+    data: bytes
+    mtime_ns: int
 
 
 class GitRepository:
@@ -91,6 +118,253 @@ class GitRepository:
             "--",
         )
 
+    def capture_commits(self, base: str, head: str) -> GitDiff:
+        """固定两个显式引用并比较提交，引用无效时抛出 GitReferenceError。"""
+        return self._capture_commits(self.commit(base), self.commit(head))
+
+    def capture_branch(self, base: str, head: str = "HEAD") -> GitDiff:
+        """比较唯一 merge base 与目标提交。没有唯一公共基准时抛出 GitReferenceError。"""
+        base_commit, head_commit = self.commit(base), self.commit(head)
+        error = GitReferenceError("Git 提交没有唯一的合并基准")
+        ancestors = (
+            self._run(
+                self.root,
+                "merge-base",
+                "--all",
+                base_commit,
+                head_commit,
+                failure=error,
+            )
+            .decode("ascii")
+            .splitlines()
+        )
+        if len(ancestors) != 1:
+            raise error
+        return self._capture_commits(ancestors[0], head_commit)
+
+    def capture_staged(self) -> GitDiff:
+        """比较 HEAD 与暂存区，HEAD 或 index 在采集期间变化时要求重采。"""
+        return self._capture_local(self.commit())
+
+    def capture_unstaged(self) -> GitDiff:
+        """比较 index 与已跟踪工作区内容，排除尚未纳入 index 的文件。"""
+        return self._capture_local(None)
+
+    def _capture_commits(self, base: str, head: str) -> GitDiff:
+        return GitDiff(
+            CommitSnapshot(kind="commit", commit_id=base),
+            CommitSnapshot(kind="commit", commit_id=head),
+            self._diff_files(self.root, base, head),
+        )
+
+    def _diff_files(
+        self, directory: Path, base: str, head: str
+    ) -> tuple[FileDiff, ...]:
+        output = self._run(
+            directory,
+            "--no-replace-objects",
+            "-c",
+            "diff.suppressBlankEmpty=false",
+            "diff",
+            "--raw",
+            "-z",
+            "--patch",
+            "--no-abbrev",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--no-relative",
+            "--ignore-submodules=none",
+            "--submodule=short",
+            "--find-renames=50%",
+            "-l1000",
+            "--diff-algorithm=myers",
+            "--no-indent-heuristic",
+            "--unified=3",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "--output-indicator-new=+",
+            "--output-indicator-old=-",
+            "--output-indicator-context= ",
+            "-O",
+            os.devnull,
+            base,
+            head,
+            "--",
+        )
+        try:
+            return _parse_diff(output)
+        except (IndexError, StopIteration, ValueError):
+            raise GitError("无法解析 Git 差异") from None
+
+    def _capture_local(self, base_commit: str | None) -> GitDiff:
+        object_format = (
+            self._run(self.root, "rev-parse", "--show-object-format")
+            .decode("ascii")
+            .strip()
+        )
+        index_path = self._git_path("index")
+        objects_path = self._git_path("objects")
+        index = self._read_index(index_path)
+        with TemporaryDirectory(prefix="reviewguard-git-") as temp:
+            scratch = Path(temp)
+            self._run(
+                scratch,
+                "init",
+                "--quiet",
+                "--template=",
+                f"--object-format={object_format}",
+            )
+            git_dir = scratch / ".git"
+            # 通过临时库读取原对象，新增对象、index 与锁均留在临时库。
+            object_link = scratch / "source-objects"
+            object_link.symlink_to(objects_path, target_is_directory=True)
+            (git_dir / "objects/info/alternates").write_text(
+                "../../source-objects\n", encoding="ascii"
+            )
+            self._restore_index(git_dir, index)
+            index_tree = self._write_tree(scratch)
+            if base_commit is not None:
+                files = self._diff_files(scratch, base_commit, index_tree)
+                result = GitDiff(
+                    CommitSnapshot(kind="commit", commit_id=base_commit),
+                    self._local_snapshot(scratch, index_tree),
+                    files,
+                )
+            else:
+                worktree_options = self._worktree_options()
+                head_tree = self._worktree_tree(scratch, index, worktree_options)
+                files = self._diff_files(scratch, index_tree, head_tree)
+                result = GitDiff(
+                    self._local_snapshot(scratch, index_tree),
+                    self._local_snapshot(scratch, head_tree, files),
+                    files,
+                )
+                if self._worktree_tree(scratch, index, worktree_options) != head_tree:
+                    raise GitSnapshotChangedError("Git 工作区已变化，请重新采集")
+            if self._read_index(index_path) != index:
+                raise GitSnapshotChangedError("Git 暂存区已变化，请重新采集")
+            if base_commit is not None:
+                error = GitSnapshotChangedError("Git HEAD 已变化，请重新采集")
+                try:
+                    current_head = self.commit()
+                except GitReferenceError:
+                    raise error from None
+                if current_head != base_commit:
+                    raise error
+            return result
+
+    def _git_path(self, name: str) -> Path:
+        value = self._run(
+            self.root, "rev-parse", "--path-format=absolute", "--git-path", name
+        )
+        return Path(os.fsdecode(value.removesuffix(b"\n")))
+
+    def _read_index(self, path: Path) -> tuple[_IndexFile, ...]:
+        files: list[_IndexFile] = []
+        remaining = self._max_output_bytes
+        # split index 的共享文件由 Git 读取时可能刷新时间戳，仅在临时库读取。
+        try:
+            if not path.exists():
+                return ()
+            for index_path in (path, *sorted(path.parent.glob("sharedindex.*"))):
+                with index_path.open("rb") as source:
+                    data = source.read(remaining + 1)
+                    files.append(
+                        _IndexFile(
+                            index_path, data, os.fstat(source.fileno()).st_mtime_ns
+                        )
+                    )
+                remaining -= len(data)
+                if remaining < 0:
+                    raise GitOutputLimitError("Git 暂存区大小超过上限")
+        except FileNotFoundError:
+            raise GitSnapshotChangedError("Git 暂存区已变化，请重新采集") from None
+        except OSError:
+            raise GitIndexError("无法读取 Git 暂存区") from None
+        return tuple(files)
+
+    @staticmethod
+    def _restore_index(git_dir: Path, index: tuple[_IndexFile, ...]) -> None:
+        if not index:
+            (git_dir / "index").unlink(missing_ok=True)
+        for entry in index:
+            target = git_dir / entry.path.name
+            target.write_bytes(entry.data)
+            os.utime(target, ns=(entry.mtime_ns, entry.mtime_ns))
+
+    def _write_tree(self, directory: Path) -> str:
+        return (
+            self._run(
+                directory,
+                "write-tree",
+                failure=GitIndexError(
+                    "Git 暂存区无法生成快照，请检查是否有未解决的冲突"
+                ),
+            )
+            .decode("ascii")
+            .strip()
+        )
+
+    def _worktree_options(self) -> tuple[str, ...]:
+        options: list[str] = []
+        for key, default in (
+            ("core.filemode", "true"),
+            ("core.symlinks", "true"),
+            ("core.autocrlf", "false"),
+            ("core.eol", "native"),
+            ("core.ignorecase", "false"),
+        ):
+            value = self._run(
+                self.root, "config", f"--default={default}", "--get", key
+            ).removesuffix(b"\n")
+            options.extend(("-c", f"{key}={os.fsdecode(value)}"))
+        return tuple(options)
+
+    def _worktree_tree(
+        self, directory: Path, index: tuple[_IndexFile, ...], options: tuple[str, ...]
+    ) -> str:
+        self._restore_index(directory / ".git", index)
+        self._run(
+            directory,
+            f"--work-tree={self.root}",
+            *options,
+            "add",
+            "--update",
+            "--",
+            ".",
+        )
+        return self._write_tree(directory)
+
+    def _local_snapshot(
+        self, directory: Path, tree: str, changed_files: tuple[FileDiff, ...] = ()
+    ) -> LocalSnapshot:
+        files: list[GitFileVersion] = []
+        for record in self._run(directory, "ls-tree", "-r", "-z", tree).split(b"\0")[
+            :-1
+        ]:
+            metadata, path = record.split(b"\t", 1)
+            mode, _, object_id = metadata.decode("ascii").split()
+            files.append(GitFileVersion(os.fsdecode(path), mode, object_id))
+
+        blobs: dict[str, bytes] = {}
+        remaining = self._max_output_bytes
+        for change in changed_files:
+            head = change.head
+            if (
+                head is None
+                or head.mode == "160000"
+                or head.object_id in blobs
+                or (change.base is not None and head.object_id == change.base.object_id)
+            ):
+                continue
+            data = self._run(directory, "cat-file", "blob", head.object_id)
+            remaining -= len(data)
+            if remaining < 0:
+                raise GitOutputLimitError("Git 工作区快照内容超过上限")
+            blobs[head.object_id] = data
+        return LocalSnapshot(tree, tuple(files), MappingProxyType(blobs))
+
     def _run(
         self, directory: Path, *args: str, failure: GitError | None = None
     ) -> bytes:
@@ -105,6 +379,7 @@ class GitRepository:
             GIT_CONFIG_GLOBAL=os.devnull,
             GIT_NO_LAZY_FETCH="1",
             GIT_ALLOW_PROTOCOL="",
+            LC_ALL="C",
         )
         deadline = monotonic() + self._timeout_seconds
         try:

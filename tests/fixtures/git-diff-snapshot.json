@@ -1,0 +1,21 @@
+{
+  "staged": {
+    "base_text": "first\nshared\nlast\n",
+    "head_text": "staged\nshared\nlast\n",
+    "lines": [
+      [1, null, "first", true],
+      [null, 1, "staged", true],
+      [2, 2, "shared", true],
+      [3, 3, "last", true]
+    ]
+  },
+  "unstaged": {
+    "head_text": "staged\nshared\nworktree",
+    "lines": [
+      [1, 1, "staged", true],
+      [2, 2, "shared", true],
+      [3, null, "last", true],
+      [null, 3, "worktree", false]
+    ]
+  }
+}
