@@ -1,4 +1,4 @@
-"""发起单次阿里云百炼文本请求并读取模型用量。"""
+"""发起单次阿里云百炼请求并读取生成内容与模型用量。"""
 
 import logging
 from contextvars import ContextVar
@@ -11,6 +11,7 @@ from openai import (
     APITimeoutError,
     DefaultHttpxClient,
     OpenAI,
+    omit,
 )
 
 from reviewguard.config.settings import ConfigError, ReviewConfig
@@ -24,6 +25,11 @@ class _BailianClient(OpenAI):
 
 
 _model_request_active = ContextVar("reviewguard_model_request_active", default=False)
+_CONTENT_BLOCK_CODES = (
+    "DataInspectionFailed",
+    "data_inspection_failed",
+    "Contain.Forbidden.Label.Error",
+)
 
 
 def _filter_sdk_log(record: logging.LogRecord) -> bool:
@@ -38,10 +44,6 @@ class LLMTimeoutError(LLMRequestError):
     """请求发送或读取时超过套接字超时。"""
 
 
-class LLMResponseError(RuntimeError):
-    """响应缺少可用的完整文本，或响应字段无效。"""
-
-
 @dataclass(frozen=True)
 class TokenUsage:
     """服务报告的输入、输出和总 Token 数。"""
@@ -49,6 +51,22 @@ class TokenUsage:
     input_tokens: int
     output_tokens: int
     total_tokens: int
+
+
+class LLMResponseError(RuntimeError):
+    """响应不可用，保留服务返回的有效 Token 用量。"""
+
+    def __init__(self, message: str, *, usage: TokenUsage | None = None) -> None:
+        super().__init__(message)
+        self.usage = usage
+
+
+class LLMTruncatedError(LLMResponseError):
+    """模型达到输出限额，响应内容不完整。"""
+
+
+class LLMRefusalError(LLMResponseError):
+    """模型拒绝回答，或百炼拦截了请求或回复。"""
 
 
 @dataclass(frozen=True)
@@ -61,6 +79,31 @@ class LLMResult:
 
 def generate_text(config: ReviewConfig, *, model: str, prompt: str) -> LLMResult:
     """通过配置中的百炼基础地址同步生成文本。"""
+    return _generate(config, model=model, prompt=prompt)
+
+
+def generate_json(
+    config: ReviewConfig, *, model: str, prompt: str, max_output_tokens: int
+) -> LLMResult:
+    """用支持 JSON Object 与输出限额的百炼模型发起一次请求。
+
+    提示必须包含 JSON 指令。限额包含思考与回答 Token。调用方校验
+    返回文本的业务字段。适配器遇到失败时直接抛出异常。
+    """
+    if type(max_output_tokens) is not int or max_output_tokens <= 0:
+        raise ValueError("模型输出 Token 限额必须为正整数")
+    return _generate(
+        config, model=model, prompt=prompt, max_output_tokens=max_output_tokens
+    )
+
+
+def _generate(
+    config: ReviewConfig,
+    *,
+    model: str,
+    prompt: str,
+    max_output_tokens: int | None = None,
+) -> LLMResult:
     if config.base_url is None:
         raise ConfigError("模型调用需要配置 LLM_BASE_URL")
 
@@ -87,10 +130,18 @@ def generate_text(config: ReviewConfig, *, model: str, prompt: str) -> LLMResult
                 model=model,
                 messages=[{"role": "user", "content": prompt}],
                 stream=False,
+                response_format={"type": "json_object"}
+                if max_output_tokens is not None
+                else omit,
+                max_completion_tokens=max_output_tokens
+                if max_output_tokens is not None
+                else omit,
             )
     except APITimeoutError:
         raise LLMTimeoutError("模型请求超时") from None
     except APIStatusError as error:
+        if error.status_code == 400 and error.code in _CONTENT_BLOCK_CODES:
+            raise LLMRefusalError("模型服务拦截了请求或回复") from None
         raise LLMRequestError(f"模型服务返回 HTTP {error.status_code}") from None
     except APIConnectionError:
         raise LLMRequestError("模型网络请求失败") from None
@@ -104,27 +155,41 @@ def generate_text(config: ReviewConfig, *, model: str, prompt: str) -> LLMResult
 
     if not isinstance(payload, dict):
         raise LLMResponseError("模型响应必须为 JSON 对象")
-    if payload.get("error") is not None:
+    error = payload.get("error")
+    if error is not None:
+        if isinstance(error, dict) and error.get("code") in _CONTENT_BLOCK_CODES:
+            raise LLMRefusalError("模型服务拦截了请求或回复")
         raise LLMRequestError("模型服务报告生成失败")
 
-    return LLMResult(
-        _read_text(payload.get("choices")), _read_usage(payload.get("usage"))
-    )
+    usage = _read_usage(payload.get("usage"))
+    return LLMResult(_read_text(payload.get("choices"), usage), usage)
 
 
-def _read_text(choices: object) -> str:
+def _read_text(choices: object, usage: TokenUsage | None) -> str:
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
-        raise LLMResponseError("模型响应缺少有效的候选结果")
+        raise LLMResponseError("模型响应缺少有效的候选结果", usage=usage)
 
     choice = choices[0]
-    if choice.get("finish_reason") != "stop":
-        raise LLMResponseError("模型响应未正常完成")
+    finish_reason = choice.get("finish_reason")
+    if finish_reason == "length":
+        raise LLMTruncatedError("模型输出达到限额，响应被截断", usage=usage)
+    if finish_reason == "content_filter":
+        raise LLMRefusalError("模型服务拦截了回复", usage=usage)
+    if finish_reason != "stop":
+        raise LLMResponseError("模型响应未正常完成", usage=usage)
+
     message = choice.get("message")
     if not isinstance(message, dict):
-        raise LLMResponseError("模型响应缺少有效的消息")
+        raise LLMResponseError("模型响应缺少有效的消息", usage=usage)
+    refusal = message.get("refusal")
+    if refusal is not None:
+        if not isinstance(refusal, str):
+            raise LLMResponseError("模型拒绝字段无效", usage=usage)
+        if refusal.strip():
+            raise LLMRefusalError("模型拒绝回答", usage=usage)
     text = message.get("content")
     if not isinstance(text, str) or not text.strip():
-        raise LLMResponseError("模型响应缺少可用文本")
+        raise LLMResponseError("模型响应缺少可用文本", usage=usage)
     return text
 
 
