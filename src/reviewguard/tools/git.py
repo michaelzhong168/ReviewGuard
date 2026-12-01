@@ -245,6 +245,9 @@ class GitRepository:
                     self._local_snapshot(scratch, index_tree),
                     files,
                 )
+            elif not index:
+                empty = self._local_snapshot(scratch, index_tree)
+                result = GitDiff(empty, empty, ())
             else:
                 worktree_options = self._worktree_options()
                 head_tree = self._worktree_tree(scratch, index, worktree_options)
@@ -300,8 +303,6 @@ class GitRepository:
 
     @staticmethod
     def _restore_index(git_dir: Path, index: tuple[_IndexFile, ...]) -> None:
-        if not index:
-            (git_dir / "index").unlink(missing_ok=True)
         for entry in index:
             target = git_dir / entry.path.name
             target.write_bytes(entry.data)
@@ -345,8 +346,6 @@ class GitRepository:
             *options,
             "add",
             "--update",
-            "--",
-            ".",
         )
         return self._write_tree(directory)
 
