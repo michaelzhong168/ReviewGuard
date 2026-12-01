@@ -13,6 +13,7 @@ from openai import (
     OpenAI,
     omit,
 )
+from openai.types.chat import ChatCompletionMessageParam
 
 from reviewguard.config.settings import ConfigError, ReviewConfig
 
@@ -83,17 +84,27 @@ def generate_text(config: ReviewConfig, *, model: str, prompt: str) -> LLMResult
 
 
 def generate_json(
-    config: ReviewConfig, *, model: str, prompt: str, max_output_tokens: int
+    config: ReviewConfig,
+    *,
+    model: str,
+    prompt: str,
+    max_output_tokens: int,
+    system_prompt: str | None = None,
 ) -> LLMResult:
     """用支持 JSON Object 与输出限额的百炼模型发起一次请求。
 
-    提示必须包含 JSON 指令。限额包含思考与回答 Token。调用方校验
+    提示必须包含 JSON 指令。固定策略可通过 system_prompt 单独传入。
+    限额包含思考与回答 Token。调用方校验
     返回文本的业务字段。适配器遇到失败时直接抛出异常。
     """
     if type(max_output_tokens) is not int or max_output_tokens <= 0:
         raise ValueError("模型输出 Token 限额必须为正整数")
     return _generate(
-        config, model=model, prompt=prompt, max_output_tokens=max_output_tokens
+        config,
+        model=model,
+        prompt=prompt,
+        max_output_tokens=max_output_tokens,
+        system_prompt=system_prompt,
     )
 
 
@@ -103,6 +114,7 @@ def _generate(
     model: str,
     prompt: str,
     max_output_tokens: int | None = None,
+    system_prompt: str | None = None,
 ) -> LLMResult:
     if config.base_url is None:
         raise ConfigError("模型调用需要配置 LLM_BASE_URL")
@@ -114,6 +126,11 @@ def _generate(
 
     if base_url.userinfo or base_url.query or base_url.fragment:
         raise ConfigError("LLM_BASE_URL 地址不得包含凭据、查询参数或片段")
+
+    messages: list[ChatCompletionMessageParam] = []
+    if system_prompt is not None:
+        messages.append({"role": "system", "content": system_prompt})
+    messages.append({"role": "user", "content": prompt})
 
     # SDK 的 DEBUG 记录可能包含请求内容。仅抑制当前审查调用的记录。
     logging.getLogger("openai._base_client").addFilter(_filter_sdk_log)
@@ -128,7 +145,7 @@ def _generate(
         ) as client:
             response = client.chat.completions.with_raw_response.create(
                 model=model,
-                messages=[{"role": "user", "content": prompt}],
+                messages=messages,
                 stream=False,
                 response_format={"type": "json_object"}
                 if max_output_tokens is not None

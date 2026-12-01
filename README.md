@@ -25,3 +25,5 @@ uv build
 ```
 
 Phase 00 工程底座提供配置、Git 和百炼适配器的装配入口 `reviewguard.bootstrap.build_review_resources`。该包可以在无真实凭据的环境导入并运行离线测试。模型调用前，从本地环境提供百炼配置。代码分层和工程约定见 [AGENTS.md](AGENTS.md)。
+
+`reviewguard.bootstrap.run_review` 是单次审查的 Python 入口。传入仓库路径、`ReviewRequest` 和百炼模型名，即可审查暂存变更或显式 base/head，取得可序列化的 `ReviewReport`。有可审查内容时，通过 `uv run --env-file .env` 提供模型配置。空 Diff 可直接返回，模型失败通过报告的阶段和原因码定位。
