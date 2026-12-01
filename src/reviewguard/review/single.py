@@ -66,6 +66,10 @@ def run_once[Changes, Prompt](
     build_prompt: Callable[[Changes], PreparedPrompt[Prompt]],
     generate: Callable[[Prompt, float], ReviewModelResult],
     parse: Callable[[str], list[Finding]],
+    locate: Callable[
+        [list[Finding], ReviewSnapshot, Prompt], tuple[list[Finding], bool]
+    ]
+    | None = None,
     timeout_seconds: float = 30,
     is_cancelled: Callable[[], bool] | None = None,
 ) -> ReviewReport:
@@ -74,6 +78,7 @@ def run_once[Changes, Prompt](
     采集和模型接收整次运行的剩余秒数。同步依赖负责各自的 I/O 超时，
     取消在各阶段边界检查。已知依赖错误通过 ReviewStageError 报告，
     其他异常传播给调用方。
+    可选的定位阶段返回已定位发现，及是否有发现因无法定位而被舍弃。
     """
     if not isfinite(timeout_seconds) or timeout_seconds <= 0:
         raise ValueError("审查超时必须为有限正数")
@@ -108,6 +113,7 @@ def run_once[Changes, Prompt](
             issue=issue,
         )
 
+    unlocated_findings = False
     try:
         captured = capture(request, remaining_seconds())
         snapshot = captured.snapshot
@@ -136,6 +142,12 @@ def run_once[Changes, Prompt](
         stage = "parse"
         findings = parse(result.text)
         remaining_seconds()
+        if locate is not None:
+            stage = "locate"
+            findings, unlocated_findings = locate(
+                findings, captured.snapshot, prompt.payload
+            )
+            remaining_seconds()
     except ReviewStageError as error:
         if error.usage is not None:
             usage = error.usage
@@ -145,6 +157,17 @@ def run_once[Changes, Prompt](
         issue = ReviewIssue(stage=stage, code=stop.code, message=str(stop))
         return report(stop.status, issue=issue)
 
+    if unlocated_findings:
+        message = "部分发现无法定位到已审查的变更行"
+        if prompt.omitted_changes:
+            message += "，且部分变更未纳入审查输入"
+        return report(
+            ReviewStatus.PARTIAL,
+            findings,
+            ReviewIssue(
+                stage="locate", code="finding_location_invalid", message=message
+            ),
+        )
     if prompt.omitted_changes:
         return report(
             ReviewStatus.PARTIAL,

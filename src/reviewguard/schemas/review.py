@@ -46,6 +46,12 @@ class StagedChanges(_ReviewContract):
     kind: Literal["staged"]
 
 
+class UnstagedChanges(_ReviewContract):
+    """请求比较暂存区与工作区中的已跟踪文件。"""
+
+    kind: Literal["unstaged"]
+
+
 class CommitRange(_ReviewContract):
     """请求比较两个显式 Git 引用，由采集端解析为提交。"""
 
@@ -54,11 +60,24 @@ class CommitRange(_ReviewContract):
     head: NonBlankText
 
 
+class BranchComparison(_ReviewContract):
+    """请求比较指定引用与当前 HEAD 的共同祖先及 HEAD。"""
+
+    kind: Literal["branch"]
+    base: NonBlankText
+
+
+ReviewSource = Annotated[
+    StagedChanges | UnstagedChanges | CommitRange | BranchComparison,
+    Field(discriminator="kind"),
+]
+
+
 class ReviewRequest(_ReviewContract):
     """指定调用方提供的仓库标识与待审查变更源。"""
 
     repository_id: NonBlankText
-    source: Annotated[StagedChanges | CommitRange, Field(discriminator="kind")]
+    source: ReviewSource
 
 
 class CommitSnapshot(_ReviewContract):
@@ -75,11 +94,33 @@ class IndexSnapshot(_ReviewContract):
     snapshot_id: NonBlankText
 
 
-class ReviewSnapshot(_ReviewContract):
-    """基准提交与实际审查的目标版本。"""
+class WorktreeSnapshot(_ReviewContract):
+    """由采集端赋予稳定标识的已捕获工作区内容。"""
 
-    base_commit: CommitId
-    head: Annotated[CommitSnapshot | IndexSnapshot, Field(discriminator="kind")]
+    kind: Literal["worktree"]
+    snapshot_id: NonBlankText
+
+
+class ReviewSnapshot(_ReviewContract):
+    """记录实际比较的基准版本和目标版本。"""
+
+    base_commit: CommitId | None
+    base_index: IndexSnapshot | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    head: Annotated[
+        CommitSnapshot | IndexSnapshot | WorktreeSnapshot, Field(discriminator="kind")
+    ]
+
+    @model_validator(mode="after")
+    def validate_base(self) -> Self:
+        """工作区目标使用暂存区基准，其余目标使用提交基准。"""
+        if self.head.kind == "worktree":
+            if self.base_index is None or self.base_commit is not None:
+                raise ValueError("工作区快照必须使用暂存区作为基准")
+        elif self.base_commit is None or self.base_index is not None:
+            raise ValueError("暂存区或提交快照必须使用提交作为基准")
+        return self
 
 
 class DiffSide(StrEnum):
@@ -190,8 +231,13 @@ class ReviewReport(_ReviewContract):
     def validate_outcome(self) -> Self:
         """保证状态与快照、发现和原因一致。"""
         if self.snapshot is not None:
-            staged = self.request.source.kind == "staged"
-            if staged != (self.snapshot.head.kind == "index"):
+            target_kind = {
+                "staged": "index",
+                "unstaged": "worktree",
+                "branch": "commit",
+                "commits": "commit",
+            }[self.request.source.kind]
+            if self.snapshot.head.kind != target_kind:
                 raise ValueError("审查来源与目标快照类型不一致")
 
         if (

@@ -1,5 +1,6 @@
 """为不同应用入口装配 Git、模型适配器与审查用例。"""
 
+from collections import defaultdict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -24,6 +25,7 @@ from reviewguard.models.bailian import (
     generate_json,
     generate_text,
 )
+from reviewguard.review.findings import normalize_findings
 from reviewguard.review.output import ReviewOutputError, parse_findings
 from reviewguard.review.single import (
     CapturedDiff,
@@ -33,14 +35,20 @@ from reviewguard.review.single import (
     run_once,
 )
 from reviewguard.schemas.review import (
+    BranchComparison,
+    CommitRange,
     CommitSnapshot,
+    DiffSide,
     Finding,
+    FindingLocation,
     IndexSnapshot,
     ReviewReport,
     ReviewRequest,
     ReviewSnapshot,
     ReviewTokenUsage,
     StagedChanges,
+    UnstagedChanges,
+    WorktreeSnapshot,
 )
 from reviewguard.tools.git import (
     GitError,
@@ -86,7 +94,7 @@ def run_review(
 ) -> ReviewReport:
     """用已授权仓库和配置的百炼业务空间执行单次审查。
 
-    当前请求支持暂存或两次提交之间的差异。只有模型阶段加载百炼配置。
+    支持暂存、未暂存、共同祖先和提交范围。只有模型阶段加载百炼配置。
     输入预算按消息正文 UTF-8 字节计，输出预算按服务的 Token 限额计。
     """
     if not model.strip():
@@ -138,6 +146,7 @@ def run_review(
         build_prompt=prepare,
         generate=generate,
         parse=_parse_review_findings,
+        locate=_locate_review_findings,
         timeout_seconds=timeout_seconds,
         is_cancelled=is_cancelled,
     )
@@ -148,11 +157,15 @@ def _capture_review_diff(
 ) -> CapturedDiff[GitDiff]:
     try:
         repository = GitRepository(directory, total_timeout_seconds=remaining)
-        source = request.source
-        if isinstance(source, StagedChanges):
-            diff = repository.capture_staged()
-        else:
-            diff = repository.capture_commits(source.base, source.head)
+        match request.source:
+            case StagedChanges():
+                diff = repository.capture_staged()
+            case UnstagedChanges():
+                diff = repository.capture_unstaged()
+            case BranchComparison(base=base):
+                diff = repository.capture_branch(base)
+            case CommitRange(base=base, head=head):
+                diff = repository.capture_commits(base, head)
     except GitTimeoutError as error:
         raise ReviewStageError("git_timeout", str(error)) from None
     except GitOutputLimitError as error:
@@ -164,11 +177,21 @@ def _capture_review_diff(
     except GitError as error:
         raise ReviewStageError("git_capture_failed", str(error)) from None
 
-    assert isinstance(diff.base, CommitSnapshot)
-    head = diff.head
-    if isinstance(head, LocalSnapshot):
-        head = IndexSnapshot(kind="index", snapshot_id=head.tree_id)
-    snapshot = ReviewSnapshot(base_commit=diff.base.commit_id, head=head)
+    if isinstance(diff.base, LocalSnapshot):
+        assert isinstance(diff.head, LocalSnapshot)
+        snapshot = ReviewSnapshot(
+            base_commit=None,
+            base_index=IndexSnapshot(kind="index", snapshot_id=diff.base.tree_id),
+            head=WorktreeSnapshot(kind="worktree", snapshot_id=diff.head.tree_id),
+        )
+    else:
+        head_snapshot = diff.head
+        if isinstance(head_snapshot, LocalSnapshot):
+            head_snapshot = IndexSnapshot(
+                kind="index", snapshot_id=head_snapshot.tree_id
+            )
+        assert isinstance(diff.base, CommitSnapshot)
+        snapshot = ReviewSnapshot(base_commit=diff.base.commit_id, head=head_snapshot)
     return CapturedDiff(snapshot, diff if diff.files else None)
 
 
@@ -178,7 +201,15 @@ def _prepare_review_prompt(
     lines = []
     omitted_changes = False
     for file in diff.files:
-        if file.skip_reason is not None or not file.hunks:
+        invalid_path = any(
+            version is not None
+            and (
+                not version.path.strip()
+                or version.path != version.path.encode(errors="replace").decode()
+            )
+            for version in (file.base, file.head)
+        )
+        if file.skip_reason is not None or not file.hunks or invalid_path:
             omitted_changes = True
             continue
         for hunk in file.hunks:
@@ -218,6 +249,49 @@ def _parse_review_findings(text: str) -> list[Finding]:
         return parse_findings(text)
     except ReviewOutputError as error:
         raise ReviewStageError(error.code, str(error)) from None
+
+
+def _locate_review_findings(
+    findings: list[Finding], snapshot: ReviewSnapshot, prompt: ReviewPrompt
+) -> tuple[list[Finding], bool]:
+    if not findings:
+        return [], False
+
+    diff_locations = []
+    changed_lines: dict[tuple[str, DiffSide], list[int]] = defaultdict(list)
+    for location in prompt.included_locations:
+        for side, position in (
+            (DiffSide.BASE, location.base),
+            (DiffSide.HEAD, location.head),
+        ):
+            if position is None:
+                continue
+            diff_locations.append(
+                FindingLocation(
+                    path=position.path,
+                    side=side,
+                    start_line=position.line,
+                    end_line=position.line,
+                )
+            )
+            if not location.is_context:
+                changed_lines[position.path, side].append(position.line)
+
+    normalized = normalize_findings(
+        findings, snapshot=snapshot, diff_locations=diff_locations
+    )
+    located = []
+    for entry in normalized.located:
+        location = entry.finding.location
+        if any(
+            location.start_line <= line <= location.end_line
+            for line in changed_lines.get((location.path, location.side), ())
+        ):
+            located.append(entry.finding)
+    unlocated = bool(normalized.unlocated_indices) or len(located) < len(
+        normalized.located
+    )
+    return located, unlocated
 
 
 def _report_usage(usage: TokenUsage | None) -> ReviewTokenUsage | None:

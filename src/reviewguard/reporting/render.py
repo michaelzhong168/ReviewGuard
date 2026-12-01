@@ -1,0 +1,86 @@
+"""将版本化审查报告转换为 JSON 或 Markdown。"""
+
+from html import escape
+
+from reviewguard.schemas.review import (
+    BranchComparison,
+    CommitRange,
+    ReviewReport,
+    ReviewStatus,
+)
+
+_MARKDOWN_ESCAPES = str.maketrans({char: f"\\{char}" for char in "\\`*_[]#~|"})
+_STATUS_LABELS = {
+    ReviewStatus.COMPLETED: "审查完成",
+    ReviewStatus.EMPTY_DIFF: "差异为空",
+    ReviewStatus.PARTIAL: "审查部分完成",
+    ReviewStatus.FAILED: "审查失败",
+    ReviewStatus.CANCELLED: "审查已取消",
+}
+
+
+def _plain_text(value: str) -> str:
+    visible = "".join(
+        char if char.isprintable() else ascii(char)[1:-1] for char in value
+    )
+    return escape(visible, quote=False).translate(_MARKDOWN_ESCAPES)
+
+
+def render_json(report: ReviewReport) -> str:
+    """序列化完整报告，返回以换行结尾的单个 JSON 文档。"""
+    return report.model_dump_json(indent=2, ensure_ascii=True) + "\n"
+
+
+def render_markdown(report: ReviewReport) -> str:
+    """生成可独立阅读的报告，将领域字段呈现为普通文本。"""
+    source = report.request.source
+    source_label = source.kind
+    if isinstance(source, (BranchComparison, CommitRange)):
+        head_ref = source.head if isinstance(source, CommitRange) else "HEAD"
+        separator = ".." if isinstance(source, CommitRange) else "..."
+        source_label = f"{source.kind} ({source.base}{separator}{head_ref})"
+
+    lines = [
+        "# ReviewGuard 审查报告",
+        "",
+        f"- **状态** {_STATUS_LABELS[report.status]} (`{report.status.value}`)",
+        f"- **报告版本** `{report.schema_version}`",
+        f"- **运行** {_plain_text(report.run_id)}",
+        f"- **仓库** {_plain_text(report.request.repository_id)}",
+        f"- **来源** {_plain_text(source_label)}",
+    ]
+    if report.snapshot is not None:
+        if report.snapshot.base_index is not None:
+            lines.append(
+                f"- **基准暂存区** {_plain_text(report.snapshot.base_index.snapshot_id)}"
+            )
+        else:
+            lines.append(f"- **基准提交** `{report.snapshot.base_commit}`")
+        head = report.snapshot.head
+        head_id = head.commit_id if head.kind == "commit" else head.snapshot_id
+        lines.append(f"- **目标版本** {head.kind} {_plain_text(head_id)}")
+    if report.issue is not None:
+        issue = report.issue
+        lines.append(
+            f"- **原因** {_plain_text(issue.stage)} / {_plain_text(issue.code)}"
+            f" · {_plain_text(issue.message)}"
+        )
+    if report.status == ReviewStatus.COMPLETED or report.findings:
+        lines.extend(["", f"## 发现（{len(report.findings)}）"])
+
+    for finding in report.findings:
+        location = finding.location
+        line_range = str(location.start_line)
+        if location.end_line != location.start_line:
+            line_range += f"–{location.end_line}"
+        lines.extend(
+            [
+                "",
+                f"### [{finding.severity.value}] {_plain_text(finding.title)}",
+                "",
+                f"- **位置** {_plain_text(location.path)}:{line_range} ({location.side.value})",
+                f"- **复核状态** `{finding.verification.value}`",
+                f"- **说明** {_plain_text(finding.description)}",
+            ]
+        )
+    return "\n".join(lines) + "\n"
