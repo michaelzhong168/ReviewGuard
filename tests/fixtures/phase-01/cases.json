@@ -1,0 +1,160 @@
+{
+  "dataset_version": "phase-01-v0.1",
+  "cases": [
+    {
+      "id": "retry-boundary",
+      "before": {
+        "retry.py": "def can_retry(attempts: int, limit: int) -> bool:\n    return attempts < limit\n"
+      },
+      "after": {
+        "retry.py": "def can_retry(attempts: int, limit: int) -> bool:\n    return attempts <= limit\n"
+      },
+      "label": {
+        "classification": "finding",
+        "description": "When attempts equals limit, the change incorrectly allows an extra retry.",
+        "side": "head",
+        "path": "retry.py",
+        "line": 2,
+        "text": "    return attempts <= limit"
+      },
+      "revisions": {
+        "base": "977cda4e309e328a1e20fe120b021a1456544ed1",
+        "head": "9ef6e207a18b515e0249af1a601051ad3eb858a2"
+      }
+    },
+    {
+      "id": "shared-cache",
+      "before": {
+        "cache.py": "def remember(key: str, cache=None):\n    if cache is None:\n        cache = {}\n    cache[key] = True\n    return cache\n"
+      },
+      "after": {
+        "cache.py": "def remember(key: str, cache={}):\n    cache[key] = True\n    return cache\n"
+      },
+      "label": {
+        "classification": "finding",
+        "description": "Calls without an explicit cache share mutable state. After remember('a'), remember('b') also returns 'a'.",
+        "side": "head",
+        "path": "cache.py",
+        "line": 1,
+        "text": "def remember(key: str, cache={}):"
+      },
+      "revisions": {
+        "base": "58faa85ba23e14b0b6769607df69fd28d25df4c9",
+        "head": "814d7a9de0f9589a086ea7d108513efc6fbbeaab"
+      }
+    },
+    {
+      "id": "removed-empty-default",
+      "before": {
+        "stats.py": "def mean(samples: list[float]) -> float:\n    if not samples:\n        return 0.0\n    return sum(samples) / len(samples)\n"
+      },
+      "after": {
+        "stats.py": "def mean(samples: list[float]) -> float:\n    return sum(samples) / len(samples)\n"
+      },
+      "label": {
+        "classification": "finding",
+        "description": "Removing the empty-input default makes mean([]) raise ZeroDivisionError instead of returning 0.0.",
+        "side": "base",
+        "path": "stats.py",
+        "line": 3,
+        "text": "        return 0.0"
+      },
+      "revisions": {
+        "base": "23e233f685f95777f2158baae3afdec2fd87428a",
+        "head": "f9e09c63383d426444dcfe373534de23703f3c49"
+      }
+    },
+    {
+      "id": "timeout-unit",
+      "before": {
+        "queueing.py": "from worker import schedule\n\ndef enqueue(job: str, delay_seconds: int):\n    return schedule(job, delay_seconds * 1000)\n",
+        "worker.py": "def schedule(job: str, delay_ms: int):\n    return {\"job\": job, \"delay_ms\": delay_ms}\n"
+      },
+      "after": {
+        "queueing.py": "from worker import schedule\n\ndef enqueue(job: str, delay_seconds: int):\n    return schedule(job, delay_seconds)\n",
+        "worker.py": "def schedule(job: str, delay_ms: int):\n    return {\"job\": job, \"delay_ms\": delay_ms}\n"
+      },
+      "label": {
+        "classification": "finding",
+        "description": "The unchanged callee interprets delay as milliseconds. enqueue('job', 2) now schedules after 2 ms instead of 2000 ms.",
+        "side": "head",
+        "path": "queueing.py",
+        "line": 4,
+        "text": "    return schedule(job, delay_seconds)",
+        "related_evidence": {
+          "path": "worker.py",
+          "line": 1,
+          "text": "def schedule(job: str, delay_ms: int):"
+        }
+      },
+      "revisions": {
+        "base": "9f3f2c9084d118cb4e927b0398d8a4e70431542a",
+        "head": "609c971b6d66e9048cddb569c45eee96e56993cc"
+      }
+    },
+    {
+      "id": "external-order",
+      "before": {
+        "display.py": "def first_item(client):\n    return client.fetch_items(order='priority')[0]\n"
+      },
+      "after": {
+        "display.py": "def first_item(client):\n    return client.fetch_items()[0]\n"
+      },
+      "label": {
+        "classification": "insufficient_evidence",
+        "description": "The default ordering of the caller-supplied client is unavailable. The Diff alone cannot establish whether the first item changes.",
+        "side": "head",
+        "path": "display.py",
+        "line": 2,
+        "text": "    return client.fetch_items()[0]"
+      },
+      "revisions": {
+        "base": "ebf9f9fe69b6f91e8a407af50120f7bb21093df7",
+        "head": "78ae4bd2ce8b6257c8a3690eebe32da7869b0588"
+      }
+    },
+    {
+      "id": "safe-rename",
+      "before": {
+        "display.py": "def format_quantity(quantity: int) -> str:\n    result = f'{quantity} items'\n    return result\n"
+      },
+      "after": {
+        "display.py": "def format_quantity(quantity: int) -> str:\n    label = f'{quantity} items'\n    return label\n"
+      },
+      "label": null,
+      "revisions": {
+        "base": "e9d12e5acfde5c885de17ac6130496cd863afbd8",
+        "head": "94647e4c6a49d1cc0a8cee08a8edd8d3fb9a89fc"
+      }
+    },
+    {
+      "id": "clamp-negative",
+      "intent": "Report zero usable capacity when reservations exceed total capacity.",
+      "before": {
+        "capacity.py": "def usable_capacity(total: int, reserved: int) -> int:\n    return total - reserved\n"
+      },
+      "after": {
+        "capacity.py": "def usable_capacity(total: int, reserved: int) -> int:\n    return max(0, total - reserved)\n"
+      },
+      "label": null,
+      "revisions": {
+        "base": "4a6dae2ce5d077d00759725919787ac7d9e149cc",
+        "head": "f982331fdbbe9ddea9971a23e27cd7cf60411925"
+      }
+    },
+    {
+      "id": "public-docstring",
+      "before": {
+        "identity.py": "def same_value(value: int) -> int:\n    return value\n"
+      },
+      "after": {
+        "identity.py": "def same_value(value: int) -> int:\n    \"\"\"Return the supplied integer.\"\"\"\n    return value\n"
+      },
+      "label": null,
+      "revisions": {
+        "base": "c7b01552da4ba5485fa95f195b85f73fd153114a",
+        "head": "6d7b962a18243d6c4c678231a504a743283989e4"
+      }
+    }
+  ]
+}
