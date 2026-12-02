@@ -4,13 +4,28 @@ Agentic Code Review & Verification
 
 ReviewGuard 旨在审查代码变更，并为每条发现提供可追溯的代码证据和验证结果，供开发者审核。
 
-当前处于开发准备阶段。项目规划随初始化包放在本地 `docs/`。在该目录可用时，从 `docs/PROGRESS.md` 和 `docs/ROADMAP.md` 开始。开发和人工审核约定见 [AGENTS.md](AGENTS.md)。
+项目规划随初始化包放在本地 `docs/`。在该目录可用时，从 `docs/PROGRESS.md` 和 `docs/ROADMAP.md` 开始。开发和人工审核约定见 [AGENTS.md](AGENTS.md)。
 
 ## 配置百炼
 
 将 `.env.example` 复制为本地 `.env`。在本地 `.env` 将百炼 API Key 写入 `DASHSCOPE_API_KEY`，并将对应地域以 `/compatible-mode/v1` 结尾的基础地址写入 `LLM_BASE_URL`。仓库中的 `.env.example` 保留空的 API Key 字段，`.env` 由 Git 忽略。
 
-通过 `uv run --env-file .env` 启动使用模型客户端的 Python 程序。
+## 审查本地变更
+
+在 ReviewGuard 仓库同步依赖后，用 `uv run --env-file .env reviewguard` 审查当前仓库。审查其他仓库时，先用 `uv build` 构建 wheel，然后通过 `uv tool install /path/to/reviewguard-0.0.0-py3-none-any.whl` 安装。切换到待审查的 Git 仓库，在终端运行 `reviewguard`。安装后的命令从进程环境读取 `DASHSCOPE_API_KEY` 和 `LLM_BASE_URL`。
+
+```sh
+reviewguard --staged
+reviewguard --unstaged --format markdown
+reviewguard --base main --format json > review.json
+reviewguard --base main --head HEAD --format json
+```
+
+每次选择一种范围。`--staged` 比较 HEAD 与暂存区。`--unstaged` 比较暂存区与已跟踪的工作区内容。仅传 `--base` 时比较共同祖先与当前 HEAD，同时指定 `--base` 和 `--head` 时直接比较两个提交。
+
+默认用 Rich 展示结果。`--format json` 生成版本化报告，`--format markdown` 生成可读报告。报告写入 stdout，诊断写入 stderr。退出码 `0` 表示审查完成或 Diff 为空，`1` 表示部分完成或失败，`2` 表示参数无效，`130` 表示取消。报告状态区分空 Diff 与审查完成但无发现。
+
+有可审查变更时，选中的差异行会发往配置的百炼服务。`LLM_MODEL` 可设置模型，也可通过 `--model` 显式指定。空 Diff 无需百炼凭据。
 
 ## 开发与检查
 
