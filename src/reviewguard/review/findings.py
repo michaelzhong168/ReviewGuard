@@ -37,15 +37,22 @@ def normalize_findings(
     *,
     snapshot: ReviewSnapshot,
     diff_locations: Iterable[FindingLocation],
+    changed_locations: Iterable[FindingLocation] | None = None,
 ) -> NormalizedFindings:
     """根据同一固定快照的 Diff 行区间核对已校验的候选。
 
     定位要求路径、侧别和闭区间内的每一行均有映射。相邻区间可连续覆盖。
+    提供 changed_locations 时，区间还须与至少一个变更行重叠。
     同一位置和验证状态下，折叠空白后的标题和描述均一致时合并候选，
     优先保留最高严重度的原发现。调用方通过索引访问原候选及未定位项。
     """
     snapshot = snapshot.model_copy(deep=True)
     coverage = _index_diff_locations(diff_locations)
+    changed = (
+        _index_diff_locations(changed_locations)
+        if changed_locations is not None
+        else None
+    )
     originals = tuple(candidate.model_copy(deep=True) for candidate in candidates)
     groups: dict[
         tuple[str, DiffSide, int, int, str, str, VerificationStatus], list[int]
@@ -61,6 +68,14 @@ def normalize_findings(
         if range_index < 0 or location.end_line > ranges[range_index][1]:
             unlocated_indices.append(index)
             continue
+        if changed is not None:
+            changes = changed.get((location.path, location.side), [])
+            change_index = (
+                bisect_right(changes, location.end_line, key=lambda lines: lines[0]) - 1
+            )
+            if change_index < 0 or changes[change_index][1] < location.start_line:
+                unlocated_indices.append(index)
+                continue
         groups.setdefault(_finding_key(candidate), []).append(index)
 
     located = []

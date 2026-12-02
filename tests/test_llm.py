@@ -211,3 +211,28 @@ def test_invalid_sdk_url_fails_without_exposing_raw_value(transport: Mock) -> No
 
     assert sensitive not in "".join(traceback.format_exception(error.value))
     transport.assert_not_called()
+
+
+@pytest.mark.parametrize("status", [200, 503])
+def test_stops_reading_oversized_http_body(transport: Mock, status: int) -> None:
+    class Body(httpx.SyncByteStream):
+        closed = False
+        exhausted = False
+
+        def __iter__(self):
+            yield b"x" * (1024 * 1024 + 1)
+            self.exhausted = True
+            yield b"unneeded response data"
+
+        def close(self) -> None:
+            self.closed = True
+
+    body = Body()
+    transport.return_value = httpx.Response(status, stream=body)
+
+    with pytest.raises(LLMResponseError, match="响应超过字节上限"):
+        generate()
+
+    assert body.closed
+    assert not body.exhausted
+    transport.assert_called_once()

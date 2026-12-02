@@ -1,10 +1,11 @@
 """发起单次阿里云百炼请求并读取生成内容与模型用量。"""
 
 import logging
+from collections.abc import Iterator
 from contextvars import ContextVar
 from dataclasses import dataclass
 
-from httpx import URL, InvalidURL
+from httpx import URL, InvalidURL, Response, SyncByteStream
 from openai import (
     APIConnectionError,
     APIStatusError,
@@ -26,6 +27,7 @@ class _BailianClient(OpenAI):
 
 
 _model_request_active = ContextVar("reviewguard_model_request_active", default=False)
+_MAX_RESPONSE_BYTES = 1024 * 1024
 _CONTENT_BLOCK_CODES = (
     "DataInspectionFailed",
     "data_inspection_failed",
@@ -60,6 +62,40 @@ class LLMResponseError(RuntimeError):
     def __init__(self, message: str, *, usage: TokenUsage | None = None) -> None:
         super().__init__(message)
         self.usage = usage
+
+
+class LLMResponseTooLargeError(LLMResponseError):
+    """模型响应超过客户端允许的字节数。"""
+
+
+class _BoundedResponseStream(SyncByteStream):
+    def __init__(self, stream: SyncByteStream) -> None:
+        self._stream = stream
+
+    def __iter__(self) -> Iterator[bytes]:
+        remaining = _MAX_RESPONSE_BYTES
+        for chunk in self._stream:
+            remaining -= len(chunk)
+            if remaining < 0:
+                raise LLMResponseTooLargeError("模型响应超过字节上限")
+            yield chunk
+
+    def close(self) -> None:
+        self._stream.close()
+
+
+def _bound_response(response: Response) -> None:
+    if (
+        response.headers.get("content-encoding", "identity").strip().lower()
+        != "identity"
+    ):
+        raise LLMResponseError("模型响应使用了不支持的压缩编码")
+    if response.is_stream_consumed:
+        if len(response.content) > _MAX_RESPONSE_BYTES:
+            raise LLMResponseTooLargeError("模型响应超过字节上限")
+    else:
+        assert isinstance(response.stream, SyncByteStream)
+        response.stream = _BoundedResponseStream(response.stream)
 
 
 class LLMTruncatedError(LLMResponseError):
@@ -141,7 +177,12 @@ def _generate(
             base_url=base_url,
             timeout=config.timeout_seconds,
             max_retries=0,
-            http_client=DefaultHttpxClient(follow_redirects=False, trust_env=False),
+            http_client=DefaultHttpxClient(
+                follow_redirects=False,
+                trust_env=False,
+                headers={"Accept-Encoding": "identity"},
+                event_hooks={"response": [_bound_response]},
+            ),
         ) as client:
             response = client.chat.completions.with_raw_response.create(
                 model=model,
@@ -160,7 +201,9 @@ def _generate(
         if error.status_code == 400 and error.code in _CONTENT_BLOCK_CODES:
             raise LLMRefusalError("模型服务拦截了请求或回复") from None
         raise LLMRequestError(f"模型服务返回 HTTP {error.status_code}") from None
-    except APIConnectionError:
+    except APIConnectionError as error:
+        if isinstance(error.__cause__, LLMResponseError):
+            raise error.__cause__ from None
         raise LLMRequestError("模型网络请求失败") from None
     finally:
         _model_request_active.reset(log_scope)

@@ -5,6 +5,7 @@ import subprocess
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
+from typing import Any
 from unittest.mock import Mock
 
 import httpx
@@ -40,7 +41,7 @@ def repository_path(tmp_path: Path) -> Path:
 def transport(monkeypatch: pytest.MonkeyPatch) -> Mock:
     handle_request = Mock()
 
-    def build_client(**kwargs: bool) -> httpx.Client:
+    def build_client(**kwargs: Any) -> httpx.Client:
         return DefaultHttpxClient(
             transport=httpx.MockTransport(handle_request), **kwargs
         )

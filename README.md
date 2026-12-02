@@ -23,6 +23,8 @@ reviewguard --base main --head HEAD --format json
 
 每次选择一种范围。`--staged` 比较 HEAD 与暂存区。`--unstaged` 比较暂存区与已跟踪的工作区内容。仅传 `--base` 时比较共同祖先与当前 HEAD，同时指定 `--base` 和 `--head` 时直接比较两个提交。
 
+固定提交和暂存比较分别使用目标提交和暂存区中的 `.gitattributes`。未暂存采集发现声明外部 Git 过滤器的变更时，会跳过相关内容并在部分完成的报告中说明原因。
+
 默认用 Rich 展示结果。`--format json` 生成版本化报告，`--format markdown` 生成可读报告。报告写入 stdout，诊断写入 stderr。退出码 `0` 表示审查完成或 Diff 为空，`1` 表示部分完成或失败，`2` 表示参数无效，`130` 表示取消。报告状态区分空 Diff 与审查完成但无发现。
 
 有可审查变更时，选中的差异行会发往配置的百炼服务。`LLM_MODEL` 可设置模型，也可通过 `--model` 显式指定。空 Diff 无需百炼凭据。

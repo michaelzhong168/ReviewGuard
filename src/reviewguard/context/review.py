@@ -47,6 +47,7 @@ class DiffLine:
 
     location: DiffLineLocation
     text: str = field(repr=False)
+    has_newline: bool = True
 
 
 class PromptBudgetError(ValueError):

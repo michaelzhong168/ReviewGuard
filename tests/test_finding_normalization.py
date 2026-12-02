@@ -169,3 +169,26 @@ def test_no_candidates_returns_empty_result() -> None:
     result = normalize_findings([], snapshot=_snapshot(), diff_locations=[location])
 
     assert result.candidates == result.located == result.unlocated_indices == ()
+
+
+def test_context_range_must_intersect_a_change_on_the_same_side() -> None:
+    coverage = [
+        _location("a.py", DiffSide.BASE, 1, 10),
+        _location("a.py", DiffSide.HEAD, 1, 10),
+    ]
+    candidates = [
+        _finding(_location("a.py", DiffSide.HEAD, 1, 2)),
+        _finding(_location("a.py", DiffSide.HEAD, 3, 5)),
+        _finding(_location("a.py", DiffSide.BASE, 3, 5)),
+        _finding(_location("a.py", DiffSide.HEAD, 6, 7)),
+    ]
+
+    result = normalize_findings(
+        candidates,
+        snapshot=_snapshot(),
+        diff_locations=coverage,
+        changed_locations=[_location("a.py", DiffSide.HEAD, 5, 5)],
+    )
+
+    assert [entry.finding for entry in result.located] == [candidates[1]]
+    assert result.unlocated_indices == (0, 2, 3)

@@ -31,6 +31,7 @@ class PreparedPrompt[T]:
 
     payload: T | None = field(repr=False)
     omitted_changes: bool = False
+    omission_detail: str = ""
 
 
 @dataclass(frozen=True)
@@ -130,7 +131,8 @@ def run_once[Changes, Prompt](
                 issue=ReviewIssue(
                     stage="prompt",
                     code="no_reviewable_changes",
-                    message="差异中没有可纳入本次审查的文本变更",
+                    message="差异中没有可纳入本次审查的文本变更"
+                    + prompt.omission_detail,
                 ),
             )
 
@@ -160,7 +162,7 @@ def run_once[Changes, Prompt](
     if unlocated_findings:
         message = "部分发现无法定位到已审查的变更行"
         if prompt.omitted_changes:
-            message += "，且部分变更未纳入审查输入"
+            message += "，且部分变更未纳入审查输入" + prompt.omission_detail
         return report(
             ReviewStatus.PARTIAL,
             findings,
@@ -175,7 +177,7 @@ def run_once[Changes, Prompt](
             ReviewIssue(
                 stage="prompt",
                 code="input_coverage_limited",
-                message="部分变更未纳入审查输入",
+                message="部分变更未纳入审查输入" + prompt.omission_detail,
             ),
         )
     return report(ReviewStatus.COMPLETED, findings)

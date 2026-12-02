@@ -261,3 +261,73 @@ def test_bad_git_reference_does_not_start_the_model(
     assert "git_reference_invalid" in result.stderr
     assert "not-a-real-ref" not in result.stderr
     transport.assert_not_called()
+
+
+def test_snapshot_directory_failure_is_reported(
+    review_repo: Path, transport: Mock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(*args: object, **kwargs: object) -> None:
+        raise PermissionError("private filesystem error")
+
+    monkeypatch.setattr("reviewguard.tools.git.TemporaryDirectory", fail)
+    result = runner.invoke(app, ["--staged", "--format", "json"])
+
+    assert result.exit_code == 1
+    report = ReviewReport.model_validate_json(result.stdout)
+    assert report.status == "failed"
+    assert report.issue is not None and report.issue.code == "git_capture_failed"
+    assert "private filesystem error" not in result.output
+    transport.assert_not_called()
+
+
+def test_prompt_distinguishes_missing_final_newline(
+    review_repo: Path, git_command: Callable[..., bytes], transport: Mock
+) -> None:
+    (review_repo / "sample.txt").write_bytes(b"topic-only")
+    git_command("add", "sample.txt")
+    transport.return_value = _model_response([])
+
+    result = runner.invoke(app, ["--staged", "--format", "json"])
+
+    assert result.exit_code == 0, result.output
+    request = json.loads(transport.call_args.args[0].content)
+    user_message = json.loads(request["messages"][1]["content"])
+    assert [
+        (item["text"], item["has_newline"]) for item in user_message["diff_lines"]
+    ] == [
+        ("topic-only", True),
+        ("topic-only", False),
+    ]
+
+
+def test_unstaged_review_reports_excluded_git_filter(
+    review_repo: Path, git_command: Callable[..., bytes], transport: Mock
+) -> None:
+    (review_repo / ".git/info/attributes").write_text("sample.txt filter=clean-rule\n")
+    git_command("config", "filter.clean-rule.clean", "cat")
+
+    result = runner.invoke(app, ["--unstaged", "--format", "json"])
+
+    assert result.exit_code == 1
+    report = ReviewReport.model_validate_json(result.stdout)
+    assert report.status == "partial"
+    assert report.issue is not None
+    assert "外部 Git 过滤器" in report.issue.message
+    assert "外部 Git 过滤器" in result.stderr
+    assert report.findings == []
+    transport.assert_not_called()
+
+
+def test_cli_reports_model_response_size_limit(
+    review_repo: Path, transport: Mock
+) -> None:
+    transport.return_value = httpx.Response(503, content=b"x" * (1024 * 1024 + 1))
+
+    result = runner.invoke(app, ["--staged", "--format", "json"])
+
+    assert result.exit_code == 1
+    report = ReviewReport.model_validate_json(result.stdout)
+    assert report.status == "failed"
+    assert report.issue is not None and report.issue.code == "model_response_too_large"
+    assert report.issue.code in result.stderr
+    transport.assert_called_once()

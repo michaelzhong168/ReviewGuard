@@ -33,7 +33,7 @@ def test_fixed_diff_yields_deterministic_prompt_with_both_sides(
     prompt = build_review_prompt(diff_lines, max_input_bytes=4096)
 
     assert prompt == build_review_prompt(diff_lines, max_input_bytes=4096)
-    assert prompt.template_version == "1.0"
+    assert prompt.template_version == "1.1"
     assert json.loads(prompt.user_message) == {
         "diff_lines": [
             {
@@ -42,14 +42,17 @@ def test_fixed_diff_yields_deterministic_prompt_with_both_sides(
                     "head": {"path": "src/新.py", "line": 12},
                 },
                 "text": "def run():",
+                "has_newline": True,
             },
             {
                 "location": {"base": {"path": "src/旧.py", "line": 11}, "head": None},
                 "text": "    return ready",
+                "has_newline": True,
             },
             {
                 "location": {"base": None, "head": {"path": "src/新.py", "line": 13}},
                 "text": "    return None",
+                "has_newline": True,
             },
         ]
     }
@@ -79,6 +82,7 @@ def test_repository_text_stays_in_json_data() -> None:
             {
                 "location": {"base": None, "head": {"path": path, "line": 1}},
                 "text": text,
+                "has_newline": True,
             }
         ]
     }
