@@ -7,9 +7,12 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    NonNegativeInt,
     PositiveInt,
+    SerializerFunctionWrapHandler,
     StringConstraints,
     field_validator,
+    model_serializer,
     model_validator,
 )
 
@@ -155,6 +158,14 @@ class ReviewIssue(_ReviewContract):
     message: NonBlankText
 
 
+class ReviewTokenUsage(_ReviewContract):
+    """模型服务实际报告的 Token 数。"""
+
+    input_tokens: NonNegativeInt
+    output_tokens: NonNegativeInt
+    total_tokens: NonNegativeInt
+
+
 class ReviewReport(_ReviewContract):
     """记录一次审查的请求、固定版本与终态。JSON 必须显式声明版本。"""
 
@@ -165,6 +176,15 @@ class ReviewReport(_ReviewContract):
     snapshot: ReviewSnapshot | None = None
     findings: list[Finding]
     issue: ReviewIssue | None = None
+    usage: ReviewTokenUsage | None = None
+
+    @model_serializer(mode="wrap")
+    def _serialize_report(self, serialize: SerializerFunctionWrapHandler):
+        """沿用 v1.0 对缺少用量的报告的序列化形式。"""
+        fields = serialize(self)
+        if self.usage is None:
+            fields.pop("usage", None)
+        return fields
 
     @model_validator(mode="after")
     def validate_outcome(self) -> Self:

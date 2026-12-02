@@ -56,7 +56,11 @@ class _IndexFile:
 
 
 class GitRepository:
-    """在指定目录定位工作树，公开只读状态、提交与差异查询。"""
+    """在指定目录定位工作树，公开只读状态、提交与差异查询。
+
+    timeout_seconds 限制单条命令。可选的 total_timeout_seconds 从定位
+    工作树之前起算，并限制当前实例执行的所有命令。
+    """
 
     def __init__(
         self,
@@ -64,11 +68,21 @@ class GitRepository:
         *,
         timeout_seconds: float = 10,
         max_output_bytes: int = 8 * 1024 * 1024,
+        total_timeout_seconds: float | None = None,
     ) -> None:
         if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
             raise ValueError("Git 超时必须为有限正数")
         if type(max_output_bytes) is not int or max_output_bytes < 1:
             raise ValueError("Git 输出上限必须为正整数")
+        if total_timeout_seconds is not None and (
+            not math.isfinite(total_timeout_seconds) or total_timeout_seconds <= 0
+        ):
+            raise ValueError("Git 采集总超时必须为有限正数")
+        self._deadline = (
+            monotonic() + total_timeout_seconds
+            if total_timeout_seconds is not None
+            else None
+        )
         self._timeout_seconds = timeout_seconds
         self._max_output_bytes = max_output_bytes
         root = self._run(
@@ -380,7 +394,12 @@ class GitRepository:
             GIT_ALLOW_PROTOCOL="",
             LC_ALL="C",
         )
-        deadline = monotonic() + self._timeout_seconds
+        now = monotonic()
+        deadline = now + self._timeout_seconds
+        if self._deadline is not None:
+            deadline = min(deadline, self._deadline)
+        if deadline <= now:
+            raise GitTimeoutError("Git 采集已到期")
         try:
             process = subprocess.Popen(
                 ["git", "--no-pager", "-c", "core.fsmonitor=false", *args],
