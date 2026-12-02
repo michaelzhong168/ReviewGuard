@@ -223,9 +223,9 @@ def test_source_change_during_capture_requires_retry(
     original = repository._diff_files
 
     def capture_then_edit(
-        directory: Path, base: str, head: str
+        directory: Path, base: str, head: str, *, worktree: Path | None = None
     ) -> tuple[FileDiff, ...]:
-        files = original(directory, base, head)
+        files = original(directory, base, head, worktree=worktree)
         sample.write_bytes(b"concurrent edit\n")
         if change_index:
             git_command("add", "sample.txt")
@@ -262,7 +262,11 @@ def test_capture_does_not_run_worktree_clean_filter(
     git_command("config", "filter.marker.clean", "touch ran-filter && cat")
     (repository_path / "sample.txt").write_bytes(b"unstaged\n")
     result = GitRepository(repository_path).capture_unstaged()
-    assert result.files[0].head.path == "sample.txt"
+    (change,) = result.files
+    assert change.head.path == "sample.txt"
+    assert change.skip_reason is DiffSkipReason.FILTER
+    assert not change.hunks
+    assert not result.head.worktree_blobs
     assert not (repository_path / "ran-filter").exists()
 
 
@@ -313,3 +317,45 @@ def test_empty_index_is_an_empty_snapshot(
     assert deleted.operation is DiffOperation.DELETED
     assert repository.capture_unstaged().files == ()
     assert index.exists() == has_index
+
+
+def test_commit_attributes_are_bound_to_head(
+    repository_path: Path, git_command: Callable[..., bytes]
+) -> None:
+    sample = repository_path / "sample.txt"
+    sample.write_text("changed text\n")
+    git_command("commit", "-qam", "updated text")
+    repository = GitRepository(repository_path)
+    base, head = repository.commit("HEAD^"), repository.commit()
+    (repository_path / ".gitattributes").write_text("sample.txt -diff\n")
+
+    (change,) = repository.capture_commits(base, head).files
+
+    assert change.skip_reason is None
+    assert change.hunks
+
+
+def test_staged_capture_uses_staged_attributes(
+    repository_path: Path, git_command: Callable[..., bytes]
+) -> None:
+    attributes = repository_path / ".gitattributes"
+    attributes.write_text("sample.txt -diff\n")
+    (repository_path / "sample.txt").write_text("staged text\n")
+    git_command("add", ".")
+    attributes.write_text("sample.txt diff\n")
+
+    result = GitRepository(repository_path).capture_staged()
+
+    change = next(file for file in result.files if file.head.path == "sample.txt")
+    assert change.skip_reason is DiffSkipReason.BINARY
+    assert not change.hunks
+
+
+def test_unstaged_capture_honors_info_attributes(
+    repository_path: Path, git_command: Callable[..., bytes]
+) -> None:
+    (repository_path / ".git/info/attributes").write_text("sample.txt text eol=lf\n")
+    (repository_path / "sample.txt").write_bytes(b"before\r\n")
+
+    assert git_command("diff", "--name-only") == b""
+    assert GitRepository(repository_path).capture_unstaged().files == ()

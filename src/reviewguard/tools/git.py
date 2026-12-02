@@ -4,14 +4,18 @@ import math
 import os
 import selectors
 import subprocess
-from dataclasses import dataclass
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, TemporaryFile
 from time import monotonic
 from types import MappingProxyType
+from typing import BinaryIO
 
 from reviewguard.schemas.review import CommitSnapshot
 from reviewguard.tools.git_diff import (
+    DiffSkipReason,
     FileDiff,
     GitDiff,
     GitFileVersion,
@@ -165,17 +169,24 @@ class GitRepository:
         return self._capture_local(None)
 
     def _capture_commits(self, base: str, head: str) -> GitDiff:
+        files = ()
+        if base != head:
+            with self._snapshot_repository() as scratch:
+                self._restore_attributes(scratch, head)
+                files = self._diff_files(scratch, base, head)
         return GitDiff(
             CommitSnapshot(kind="commit", commit_id=base),
             CommitSnapshot(kind="commit", commit_id=head),
-            self._diff_files(self.root, base, head),
+            files,
         )
 
     def _diff_files(
-        self, directory: Path, base: str, head: str
+        self, directory: Path, base: str, head: str, *, worktree: Path | None = None
     ) -> tuple[FileDiff, ...]:
+        worktree_args = (f"--work-tree={worktree}",) if worktree is not None else ()
         output = self._run(
             directory,
+            *worktree_args,
             "--no-replace-objects",
             "-c",
             "diff.suppressBlankEmpty=false",
@@ -211,34 +222,77 @@ class GitRepository:
         except (IndexError, StopIteration, ValueError):
             raise GitError("无法解析 Git 差异") from None
 
-    def _capture_local(self, base_commit: str | None) -> GitDiff:
+    @contextmanager
+    def _snapshot_repository(self) -> Iterator[Path]:
         object_format = (
             self._run(self.root, "rev-parse", "--show-object-format")
             .decode("ascii")
             .strip()
         )
-        index_path = self._git_path("index")
         objects_path = self._git_path("objects")
+        try:
+            with TemporaryDirectory(prefix="reviewguard-git-") as temp:
+                scratch = Path(temp)
+                self._run(
+                    scratch,
+                    "init",
+                    "--quiet",
+                    "--template=",
+                    f"--object-format={object_format}",
+                )
+                git_dir = scratch / ".git"
+                link = git_dir / "reviewguard-source-objects"
+                link.symlink_to(objects_path, target_is_directory=True)
+                (git_dir / "objects/info/alternates").write_text(
+                    "../reviewguard-source-objects\n", encoding="ascii"
+                )
+                yield scratch
+        except OSError:
+            raise GitError("无法读取或写入 Git 快照文件") from None
+
+    def _restore_attributes(self, directory: Path, tree: str) -> None:
+        remaining = self._max_output_bytes
+        self._run(directory, "read-tree", tree)
+        attributes = self._run(
+            directory, "ls-files", "--stage", "-z", "--", ":(glob)**/.gitattributes"
+        )
+        for record in attributes.split(b"\0")[:-1]:
+            metadata, filename = record.split(b"\t", 1)
+            mode, object_id, _ = metadata.decode("ascii").split()
+            path = Path(os.fsdecode(filename))
+            if mode not in {"100644", "100755"}:
+                continue
+            if path.is_absolute() or any(
+                part.casefold() in {"..", ".git"} for part in path.parts
+            ):
+                raise GitError("Git 属性文件路径无效")
+            data = self._run(directory, "cat-file", "blob", object_id)
+            remaining -= len(data)
+            if remaining < 0:
+                raise GitOutputLimitError("Git 属性内容超过上限")
+            target = directory / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+
+    def _read_info_attributes(self, path: Path) -> bytes | None:
+        try:
+            with path.open("rb") as source:
+                data = source.read(self._max_output_bytes + 1)
+        except FileNotFoundError:
+            return None
+        if len(data) > self._max_output_bytes:
+            raise GitOutputLimitError("Git 属性内容超过上限")
+        return data
+
+    def _capture_local(self, base_commit: str | None) -> GitDiff:
+        index_path = self._git_path("index")
         index = self._read_index(index_path)
-        with TemporaryDirectory(prefix="reviewguard-git-") as temp:
-            scratch = Path(temp)
-            self._run(
-                scratch,
-                "init",
-                "--quiet",
-                "--template=",
-                f"--object-format={object_format}",
-            )
+        with self._snapshot_repository() as scratch:
             git_dir = scratch / ".git"
-            # 通过临时库读取原对象，新增对象、index 与锁均留在临时库。
-            object_link = scratch / "source-objects"
-            object_link.symlink_to(objects_path, target_is_directory=True)
-            (git_dir / "objects/info/alternates").write_text(
-                "../../source-objects\n", encoding="ascii"
-            )
             self._restore_index(git_dir, index)
             index_tree = self._write_tree(scratch)
             if base_commit is not None:
+                self._restore_attributes(scratch, index_tree)
                 files = self._diff_files(scratch, base_commit, index_tree)
                 result = GitDiff(
                     CommitSnapshot(kind="commit", commit_id=base_commit),
@@ -249,15 +303,26 @@ class GitRepository:
                 empty = self._local_snapshot(scratch, index_tree)
                 result = GitDiff(empty, empty, ())
             else:
+                attributes_path = self._git_path("info/attributes")
+                attributes = self._read_info_attributes(attributes_path)
+                if attributes is not None:
+                    (git_dir / "info").mkdir(exist_ok=True)
+                    (git_dir / "info/attributes").write_bytes(attributes)
                 worktree_options = self._worktree_options()
                 head_tree = self._worktree_tree(scratch, index, worktree_options)
-                files = self._diff_files(scratch, index_tree, head_tree)
+                files = self._diff_files(
+                    scratch, index_tree, head_tree, worktree=self.root
+                )
+                files = self._skip_worktree_filters(scratch, files)
                 result = GitDiff(
                     self._local_snapshot(scratch, index_tree),
                     self._local_snapshot(scratch, head_tree, files),
                     files,
                 )
-                if self._worktree_tree(scratch, index, worktree_options) != head_tree:
+                if (
+                    self._worktree_tree(scratch, index, worktree_options) != head_tree
+                    or self._read_info_attributes(attributes_path) != attributes
+                ):
                     raise GitSnapshotChangedError("Git 工作区已变化，请重新采集")
             if self._read_index(index_path) != index:
                 raise GitSnapshotChangedError("Git 暂存区已变化，请重新采集")
@@ -349,23 +414,57 @@ class GitRepository:
         )
         return self._write_tree(directory)
 
-    def _local_snapshot(
-        self, directory: Path, tree: str, changed_files: tuple[FileDiff, ...] = ()
-    ) -> LocalSnapshot:
-        files: list[GitFileVersion] = []
+    def _skip_worktree_filters(
+        self, directory: Path, files: tuple[FileDiff, ...]
+    ) -> tuple[FileDiff, ...]:
+        paths = [file.head.path for file in files if file.head is not None]
+        if not paths:
+            return files
+        with TemporaryFile() as source:
+            source.write(b"".join(os.fsencode(path) + b"\0" for path in paths))
+            source.seek(0)
+            records = self._run(
+                directory,
+                f"--work-tree={self.root}",
+                "check-attr",
+                "-z",
+                "--stdin",
+                "filter",
+                stdin=source,
+            ).split(b"\0")[:-1]
+        filtered = {
+            os.fsdecode(path)
+            for path, _, value in zip(
+                records[::3], records[1::3], records[2::3], strict=True
+            )
+            if value not in {b"unspecified", b"unset", b"set"}
+        }
+        return tuple(
+            replace(file, hunks=(), skip_reason=DiffSkipReason.FILTER)
+            if file.head is not None and file.head.path in filtered
+            else file
+            for file in files
+        )
+
+    def _tree_files(self, directory: Path, tree: str) -> Iterator[GitFileVersion]:
         for record in self._run(directory, "ls-tree", "-r", "-z", tree).split(b"\0")[
             :-1
         ]:
             metadata, path = record.split(b"\t", 1)
             mode, _, object_id = metadata.decode("ascii").split()
-            files.append(GitFileVersion(os.fsdecode(path), mode, object_id))
+            yield GitFileVersion(os.fsdecode(path), mode, object_id)
 
+    def _local_snapshot(
+        self, directory: Path, tree: str, changed_files: tuple[FileDiff, ...] = ()
+    ) -> LocalSnapshot:
+        files = tuple(self._tree_files(directory, tree))
         blobs: dict[str, bytes] = {}
         remaining = self._max_output_bytes
         for change in changed_files:
             head = change.head
             if (
                 head is None
+                or change.skip_reason is DiffSkipReason.FILTER
                 or head.mode == "160000"
                 or head.object_id in blobs
                 or (change.base is not None and head.object_id == change.base.object_id)
@@ -376,10 +475,14 @@ class GitRepository:
             if remaining < 0:
                 raise GitOutputLimitError("Git 工作区快照内容超过上限")
             blobs[head.object_id] = data
-        return LocalSnapshot(tree, tuple(files), MappingProxyType(blobs))
+        return LocalSnapshot(tree, files, MappingProxyType(blobs))
 
     def _run(
-        self, directory: Path, *args: str, failure: GitError | None = None
+        self,
+        directory: Path,
+        *args: str,
+        failure: GitError | None = None,
+        stdin: BinaryIO | int = subprocess.DEVNULL,
     ) -> bytes:
         env = {
             name: value
@@ -389,6 +492,7 @@ class GitRepository:
         env.update(
             GIT_OPTIONAL_LOCKS="0",
             GIT_CONFIG_NOSYSTEM="1",
+            GIT_ATTR_NOSYSTEM="1",
             GIT_CONFIG_GLOBAL=os.devnull,
             GIT_NO_LAZY_FETCH="1",
             GIT_ALLOW_PROTOCOL="",
@@ -402,10 +506,18 @@ class GitRepository:
             raise GitTimeoutError("Git 采集已到期")
         try:
             process = subprocess.Popen(
-                ["git", "--no-pager", "-c", "core.fsmonitor=false", *args],
+                [
+                    "git",
+                    "--no-pager",
+                    "-c",
+                    "core.fsmonitor=false",
+                    "-c",
+                    f"core.attributesfile={os.devnull}",
+                    *args,
+                ],
                 cwd=directory,
                 env=env,
-                stdin=subprocess.DEVNULL,
+                stdin=stdin,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
             )

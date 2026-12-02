@@ -1,6 +1,5 @@
 """为不同应用入口装配 Git、模型适配器与审查用例。"""
 
-from collections import defaultdict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -18,6 +17,7 @@ from reviewguard.models.bailian import (
     LLMRefusalError,
     LLMRequestError,
     LLMResponseError,
+    LLMResponseTooLargeError,
     LLMResult,
     LLMTimeoutError,
     LLMTruncatedError,
@@ -58,7 +58,7 @@ from reviewguard.tools.git import (
     GitSnapshotChangedError,
     GitTimeoutError,
 )
-from reviewguard.tools.git_diff import GitDiff, LocalSnapshot
+from reviewguard.tools.git_diff import DiffSkipReason, GitDiff, LocalSnapshot
 
 
 @dataclass(frozen=True)
@@ -131,7 +131,9 @@ def run_review(
             raise ReviewStageError("model_request_failed", str(error)) from None
         except LLMResponseError as error:
             code = "model_response_invalid"
-            if isinstance(error, LLMTruncatedError):
+            if isinstance(error, LLMResponseTooLargeError):
+                code = "model_response_too_large"
+            elif isinstance(error, LLMTruncatedError):
                 code = "model_truncated"
             elif isinstance(error, LLMRefusalError):
                 code = "model_refused"
@@ -200,7 +202,10 @@ def _prepare_review_prompt(
 ) -> PreparedPrompt[ReviewPrompt]:
     lines = []
     omitted_changes = False
+    filtered_files = 0
     for file in diff.files:
+        if file.skip_reason is DiffSkipReason.FILTER:
+            filtered_files += 1
         invalid_path = any(
             version is not None
             and (
@@ -230,18 +235,27 @@ def _prepare_review_prompt(
                 except UnicodeDecodeError:
                     omitted_changes |= not location.is_context
                     continue
-                lines.append(DiffLine(location, text))
+                lines.append(DiffLine(location, text, has_newline=line.has_newline))
 
     try:
         prompt = build_review_prompt(lines, max_input_bytes=max_input_bytes)
     except PromptBudgetError as error:
         raise ReviewStageError("input_budget_exhausted", str(error)) from None
+    omission_detail = (
+        f"。已跳过 {filtered_files} 个声明外部 Git 过滤器的文件"
+        if filtered_files
+        else ""
+    )
     if all(location.is_context for location in prompt.included_locations):
-        return PreparedPrompt(None, omitted_changes=True)
+        return PreparedPrompt(
+            None, omitted_changes=True, omission_detail=omission_detail
+        )
     omitted_changes |= any(
         not location.is_context for location in prompt.omitted_locations
     )
-    return PreparedPrompt(prompt, omitted_changes=omitted_changes)
+    return PreparedPrompt(
+        prompt, omitted_changes=omitted_changes, omission_detail=omission_detail
+    )
 
 
 def _parse_review_findings(text: str) -> list[Finding]:
@@ -258,7 +272,7 @@ def _locate_review_findings(
         return [], False
 
     diff_locations = []
-    changed_lines: dict[tuple[str, DiffSide], list[int]] = defaultdict(list)
+    changed_locations = []
     for location in prompt.included_locations:
         for side, position in (
             (DiffSide.BASE, location.base),
@@ -266,32 +280,25 @@ def _locate_review_findings(
         ):
             if position is None:
                 continue
-            diff_locations.append(
-                FindingLocation(
-                    path=position.path,
-                    side=side,
-                    start_line=position.line,
-                    end_line=position.line,
-                )
+            mapped = FindingLocation(
+                path=position.path,
+                side=side,
+                start_line=position.line,
+                end_line=position.line,
             )
+            diff_locations.append(mapped)
             if not location.is_context:
-                changed_lines[position.path, side].append(position.line)
+                changed_locations.append(mapped)
 
     normalized = normalize_findings(
-        findings, snapshot=snapshot, diff_locations=diff_locations
+        findings,
+        snapshot=snapshot,
+        diff_locations=diff_locations,
+        changed_locations=changed_locations,
     )
-    located = []
-    for entry in normalized.located:
-        location = entry.finding.location
-        if any(
-            location.start_line <= line <= location.end_line
-            for line in changed_lines.get((location.path, location.side), ())
-        ):
-            located.append(entry.finding)
-    unlocated = bool(normalized.unlocated_indices) or len(located) < len(
-        normalized.located
+    return [entry.finding for entry in normalized.located], bool(
+        normalized.unlocated_indices
     )
-    return located, unlocated
 
 
 def _report_usage(usage: TokenUsage | None) -> ReviewTokenUsage | None:

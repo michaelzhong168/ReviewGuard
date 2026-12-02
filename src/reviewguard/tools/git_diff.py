@@ -26,6 +26,7 @@ class DiffSkipReason(StrEnum):
     SYMLINK = "symlink"
     SUBMODULE = "submodule"
     TYPE_CHANGE = "type_change"
+    FILTER = "external_filter"
 
 
 @dataclass(frozen=True)
