@@ -1,0 +1,8 @@
+{
+  "repository_id": "example/review-demo",
+  "source": {
+    "kind": "commits",
+    "base": "release",
+    "head": "feature/status-label"
+  }
+}

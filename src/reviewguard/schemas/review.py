@@ -1,8 +1,20 @@
-"""审查流程的最小输入输出契约。"""
+"""审查请求、发现与版本化报告的领域契约。"""
 
-from typing import Annotated
+from enum import StrEnum
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, StringConstraints
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PositiveInt,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
+
+NonBlankText = Annotated[str, StringConstraints(pattern=r"\S")]
+CommitId = Annotated[str, StringConstraints(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")]
 
 
 class ReviewInput(BaseModel):
@@ -18,4 +30,170 @@ class ReviewOutput(BaseModel):
 
     model_config = ConfigDict(strict=True, extra="forbid")
 
-    findings: list[Annotated[str, StringConstraints(pattern=r"\S")]]
+    findings: list[NonBlankText]
+
+
+class _ReviewContract(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+
+class StagedChanges(_ReviewContract):
+    """请求比较 HEAD 与暂存区。"""
+
+    kind: Literal["staged"]
+
+
+class CommitRange(_ReviewContract):
+    """请求比较两个显式 Git 引用，由采集端解析为提交。"""
+
+    kind: Literal["commits"]
+    base: NonBlankText
+    head: NonBlankText
+
+
+class ReviewRequest(_ReviewContract):
+    """指定调用方提供的仓库标识与待审查变更源。"""
+
+    repository_id: NonBlankText
+    source: Annotated[StagedChanges | CommitRange, Field(discriminator="kind")]
+
+
+class CommitSnapshot(_ReviewContract):
+    """由完整的 Git SHA-1 或 SHA-256 对象 ID 标识的提交。"""
+
+    kind: Literal["commit"]
+    commit_id: CommitId
+
+
+class IndexSnapshot(_ReviewContract):
+    """由采集端赋予稳定标识的已捕获暂存区内容。"""
+
+    kind: Literal["index"]
+    snapshot_id: NonBlankText
+
+
+class ReviewSnapshot(_ReviewContract):
+    """基准提交与实际审查的目标版本。"""
+
+    base_commit: CommitId
+    head: Annotated[CommitSnapshot | IndexSnapshot, Field(discriminator="kind")]
+
+
+class DiffSide(StrEnum):
+    """发现位置使用的文件版本。"""
+
+    BASE = "base"
+    HEAD = "head"
+
+
+class Severity(StrEnum):
+    """从紧急阻塞到低影响的发现严重度。"""
+
+    P0 = "P0"
+    P1 = "P1"
+    P2 = "P2"
+    P3 = "P3"
+
+
+class VerificationStatus(StrEnum):
+    """独立复核对发现给出的结论。"""
+
+    UNVERIFIED = "unverified"
+    CONFIRMED = "confirmed"
+    REJECTED = "rejected"
+
+
+class FindingLocation(_ReviewContract):
+    """记录相对仓库的 Git 路径及对应 Diff 侧的一基闭区间。"""
+
+    path: NonBlankText
+    side: DiffSide
+    start_line: PositiveInt
+    end_line: PositiveInt
+
+    @field_validator("path")
+    @classmethod
+    def validate_path(cls, path: str) -> str:
+        """校验 Git 路径分段，保留原始文件名。"""
+        if "\0" in path or any(part in {"", ".", ".."} for part in path.split("/")):
+            raise ValueError("发现路径必须是仓库相对 Git 路径")
+        return path
+
+    @model_validator(mode="after")
+    def validate_line_range(self) -> Self:
+        """结束行必须大于或等于起始行。"""
+        if self.end_line < self.start_line:
+            raise ValueError("发现结束行不能早于起始行")
+        return self
+
+
+class Finding(_ReviewContract):
+    """结构化审查发现，独立验证前默认为待复核。"""
+
+    severity: Severity
+    title: NonBlankText
+    description: NonBlankText
+    location: FindingLocation
+    verification: VerificationStatus = VerificationStatus.UNVERIFIED
+
+
+class ReviewStatus(StrEnum):
+    """整次审查的结束状态。"""
+
+    COMPLETED = "completed"
+    EMPTY_DIFF = "empty_diff"
+    PARTIAL = "partial"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class ReviewIssue(_ReviewContract):
+    """记录中断阶段、稳定原因码和可公开展示的提示。"""
+
+    stage: NonBlankText
+    code: NonBlankText
+    message: NonBlankText
+
+
+class ReviewReport(_ReviewContract):
+    """记录一次审查的请求、固定版本与终态。JSON 必须显式声明版本。"""
+
+    schema_version: Literal["1.0"]
+    run_id: NonBlankText
+    request: ReviewRequest
+    status: ReviewStatus
+    snapshot: ReviewSnapshot | None = None
+    findings: list[Finding]
+    issue: ReviewIssue | None = None
+
+    @model_validator(mode="after")
+    def validate_outcome(self) -> Self:
+        """保证状态与快照、发现和原因一致。"""
+        if self.snapshot is not None:
+            staged = self.request.source.kind == "staged"
+            if staged != (self.snapshot.head.kind == "index"):
+                raise ValueError("审查来源与目标快照类型不一致")
+
+        if (
+            self.status in {ReviewStatus.EMPTY_DIFF, ReviewStatus.FAILED}
+            and self.findings
+        ):
+            raise ValueError("空差异或失败的审查不能包含发现")
+
+        if self.snapshot is None and (
+            self.findings
+            or self.status
+            in {ReviewStatus.COMPLETED, ReviewStatus.EMPTY_DIFF, ReviewStatus.PARTIAL}
+        ):
+            raise ValueError("该审查结果必须关联已固定的快照")
+
+        needs_issue = self.status in {
+            ReviewStatus.PARTIAL,
+            ReviewStatus.FAILED,
+            ReviewStatus.CANCELLED,
+        }
+        if needs_issue != (self.issue is not None):
+            raise ValueError(
+                "部分完成、失败或取消的审查必须提供原因，其他结果不得携带中断原因"
+            )
+        return self

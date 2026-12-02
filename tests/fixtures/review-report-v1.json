@@ -1,0 +1,32 @@
+{
+  "schema_version": "1.0",
+  "run_id": "example-review-01",
+  "request": {
+    "repository_id": "example/review-demo",
+    "source": {"kind": "staged"}
+  },
+  "status": "partial",
+  "snapshot": {
+    "base_commit": "0123456789abcdef0123456789abcdef01234567",
+    "head": {"kind": "index", "snapshot_id": "example-index-01"}
+  },
+  "findings": [
+    {
+      "severity": "P2",
+      "title": "空列表沿用上一次的计数",
+      "description": "刷新结果为空时提前返回，界面仍显示上一次的数量。离开刷新方法前应将计数更新为零。",
+      "location": {
+        "path": "src/status.py",
+        "side": "head",
+        "start_line": 14,
+        "end_line": 16
+      },
+      "verification": "unverified"
+    }
+  ],
+  "issue": {
+    "stage": "review",
+    "code": "deadline_exceeded",
+    "message": "审查达到时间预算，报告保留已获得的发现。"
+  }
+}
