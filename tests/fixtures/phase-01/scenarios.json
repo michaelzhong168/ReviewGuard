@@ -1,0 +1,84 @@
+{
+  "model": "phase-01-fixture-model",
+  "scenarios": [
+    {
+      "id": "located-finding",
+      "case": "retry-boundary",
+      "response": {
+        "findings": [
+          {
+            "severity": "P2",
+            "title": "Retry limit allows one extra attempt",
+            "description": "When attempts equals limit, can_retry still returns true.",
+            "location": {
+              "path": "retry.py",
+              "side": "head",
+              "start_line": 2,
+              "end_line": 2
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "located-deletion",
+      "case": "removed-empty-default",
+      "response": {
+        "findings": [
+          {
+            "severity": "P2",
+            "title": "Empty input now raises",
+            "description": "Deleting the empty-input default makes mean([]) raise a ZeroDivisionError.",
+            "location": {
+              "path": "stats.py",
+              "side": "base",
+              "start_line": 3,
+              "end_line": 3
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "no-findings",
+      "case": "safe-rename",
+      "response": {
+        "findings": []
+      }
+    },
+    {
+      "id": "unlocatable-finding",
+      "case": "retry-boundary",
+      "response": {
+        "findings": [
+          {
+            "severity": "P2",
+            "title": "Retry limit allows one extra attempt",
+            "description": "When attempts equals limit, can_retry still returns true.",
+            "location": {
+              "path": "retry.py",
+              "side": "head",
+              "start_line": 99,
+              "end_line": 99
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "model-timeout",
+      "case": "retry-boundary",
+      "fault": "read_timeout"
+    },
+    {
+      "id": "invalid-model-content",
+      "case": "retry-boundary",
+      "response": "not a JSON document"
+    },
+    {
+      "id": "invalid-http-envelope",
+      "case": "retry-boundary",
+      "fault": "invalid_envelope"
+    }
+  ]
+}
