@@ -21,7 +21,7 @@ def create_celery(broker_url: str, process: Callable[[UUID], None]) -> Celery:
         task_time_limit=300,
     )
 
-    @app.task(name="reviewguard.review")
+    @app.task(name="reviewguard.review", shared=False)
     def review(task_id: str) -> None:
         process(UUID(task_id))
 
