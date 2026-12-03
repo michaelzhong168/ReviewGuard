@@ -179,6 +179,76 @@ class Finding(_ReviewContract):
     description: NonBlankText
     location: FindingLocation
     verification: VerificationStatus = VerificationStatus.UNVERIFIED
+    trigger: NonBlankText | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    impact: NonBlankText | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+
+class Verdict(StrEnum):
+    """候选证据支持度。"""
+
+    CONFIRMED = "confirmed"
+    REJECTED = "rejected"
+    INSUFFICIENT = "insufficient"
+
+
+class VerificationRunStatus(StrEnum):
+    """独立验证步骤的执行状态。"""
+
+    COMPLETED = "completed"
+    SKIPPED = "skipped"
+    FAILED = "failed"
+
+
+class Candidate(_ReviewContract):
+    """保留 Reviewer 原始候选及其位置检查结果。"""
+
+    candidate_id: NonBlankText
+    finding: Finding
+    located: bool
+
+
+class VerificationEvidence(_ReviewContract):
+    """固定快照提供的闭区间原文，版本与侧别随报告保存。"""
+
+    evidence_id: NonBlankText
+    repository_id: NonBlankText
+    snapshot_id: NonBlankText
+    location: FindingLocation
+    snippet: str = Field(repr=False)
+
+
+class CandidateVerification(_ReviewContract):
+    """分开保存执行状态、证据、判定与可读理由。"""
+
+    candidate: Candidate
+    status: VerificationRunStatus
+    reason: NonBlankText
+    verdict: Verdict | None = None
+    evidence: tuple[VerificationEvidence, ...] = ()
+    cited_evidence_ids: tuple[NonBlankText, ...] = ()
+
+    @model_validator(mode="after")
+    def validate_verdict(self) -> Self:
+        """只接受来自实际证据集合的引用。"""
+        ids = {item.evidence_id for item in self.evidence}
+        if (
+            not set(self.cited_evidence_ids) <= ids
+            or len(set(self.cited_evidence_ids)) != len(self.cited_evidence_ids)
+            or len(ids) != len(self.evidence)
+            or (self.status == VerificationRunStatus.COMPLETED)
+            != (self.verdict is not None)
+            or (self.verdict is None and self.cited_evidence_ids)
+            or (
+                self.verdict in {Verdict.CONFIRMED, Verdict.REJECTED}
+                and (not self.candidate.located or not self.cited_evidence_ids)
+            )
+        ):
+            raise ValueError("验证判定、执行状态或证据引用无效")
+        return self
 
 
 class ReviewStatus(StrEnum):
@@ -207,12 +277,22 @@ class ReviewTokenUsage(_ReviewContract):
     total_tokens: NonNegativeInt
 
 
+class VerificationDetails(_ReviewContract):
+    """按验证优先级保存原候选和处置，记录单独的调用用量。"""
+
+    results: tuple[CandidateVerification, ...]
+    max_candidates: NonNegativeInt
+    model_calls: NonNegativeInt
+    usage: ReviewTokenUsage | None = None
+
+
 class ReviewMode(StrEnum):
     """本地审查的执行方式。"""
 
     BASIC = "basic"
     AGENT = "agent"
     WORKFLOW = "workflow"
+    VERIFIED = "verified"
 
 
 class DiffCoverage(_ReviewContract):
@@ -268,6 +348,9 @@ class ReviewReport(_ReviewContract):
     usage: ReviewTokenUsage | None = None
     coverage: DiffCoverage | None = None
     exploration: ExplorationDetails | None = None
+    verification: VerificationDetails | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_serializer(mode="wrap")
     def _serialize_report(self, serialize: SerializerFunctionWrapHandler):
@@ -316,4 +399,35 @@ class ReviewReport(_ReviewContract):
             raise ValueError(
                 "部分完成、失败或取消的审查必须提供原因，其他结果不得携带中断原因"
             )
+        if self.verification is not None:
+            self._validate_verification()
         return self
+
+    def _validate_verification(self) -> None:
+        assert self.verification is not None
+        results = self.verification.results
+        ids = {result.candidate.candidate_id for result in results}
+        if (
+            len(ids) != len(results)
+            or self.verification.model_calls > self.verification.max_candidates
+        ):
+            raise ValueError("验证候选身份或调用数不一致")
+        if results and self.snapshot is None:
+            raise ValueError("验证结果必须关联固定快照")
+        if self.snapshot is None:
+            return
+        head = self.snapshot.head
+        head_id = head.commit_id if head.kind == "commit" else head.snapshot_id
+        base_id = self.snapshot.base_commit
+        if self.snapshot.base_index is not None:
+            base_id = self.snapshot.base_index.snapshot_id
+        for result in results:
+            for evidence in result.evidence:
+                expected = (
+                    head_id if evidence.location.side == DiffSide.HEAD else base_id
+                )
+                if (
+                    evidence.snapshot_id != expected
+                    or evidence.repository_id != self.request.repository_id
+                ):
+                    raise ValueError("证据与报告的仓库或固定版本不一致")

@@ -13,6 +13,8 @@ from pydantic import (
 
 from reviewguard.schemas.agent import AgentHistory
 from reviewguard.schemas.review import (
+    Candidate,
+    CandidateVerification,
     DiffCoverage,
     Finding,
     ReviewIssue,
@@ -21,9 +23,19 @@ from reviewguard.schemas.review import (
     ReviewSnapshot,
     ReviewStatus,
     ReviewTokenUsage,
+    VerificationEvidence,
 )
 
-WorkflowNode = Literal["prepare", "reserve_model", "model", "tool", "locate", "report"]
+WorkflowNode = Literal[
+    "prepare",
+    "reserve_model",
+    "model",
+    "tool",
+    "locate",
+    "reserve_verification",
+    "verify",
+    "report",
+]
 WorkflowStop = Literal[
     "completed",
     "step_limit",
@@ -52,6 +64,7 @@ class WorkflowBudget(_WorkflowContract):
     max_model_steps: PositiveInt = 6
     max_tool_calls: NonNegativeInt = 8
     max_context_bytes: PositiveInt = 128 * 1024
+    max_verification_candidates: Annotated[int, Field(ge=0, le=32)] = 4
     max_input_bytes: PositiveInt
     max_output_tokens: PositiveInt
 
@@ -97,6 +110,14 @@ class WorkflowState(_WorkflowContract):
     issue: ReviewIssue | None = None
     report: ReviewReport | None = Field(default=None, repr=False)
     events: tuple[WorkflowEvent, ...] = ()
+    verify_findings: bool = False
+    candidates: tuple[Candidate, ...] = Field(default=(), repr=False)
+    verification_results: tuple[CandidateVerification, ...] = Field(
+        default=(), repr=False
+    )
+    pending_evidence: tuple[VerificationEvidence, ...] = Field(default=(), repr=False)
+    verification_calls: NonNegativeInt = 0
+    verification_usage: ReviewTokenUsage | None = None
 
     @model_validator(mode="after")
     def validate_saved_run(self) -> Self:
@@ -104,10 +125,19 @@ class WorkflowState(_WorkflowContract):
         if (
             self.model_steps > self.budget.max_model_steps
             or self.tool_calls > self.budget.max_tool_calls
+            or self.verification_calls
+            > min(self.budget.max_verification_candidates, self.model_steps)
         ):
             raise ValueError("检查点的模型或工具计数超出原预算")
         if (self.snapshot is None) != (self.diff_digest is None):
             raise ValueError("检查点应同时保存快照和差异指纹")
+        if len(self.verification_results) > len(self.candidates) or any(
+            result.candidate != candidate
+            for result, candidate in zip(
+                self.verification_results, self.candidates, strict=False
+            )
+        ):
+            raise ValueError("验证结果应按已保存的候选顺序记录")
         if self.report is not None and (
             self.report.run_id != self.run_id
             or self.report.request != self.request

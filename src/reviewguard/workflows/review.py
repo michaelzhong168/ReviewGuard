@@ -14,8 +14,15 @@ from langsmith import tracing_context
 from pydantic import TypeAdapter, ValidationError
 
 from reviewguard.agents.agent_loop import AgentTools, exploration_json_bytes
+from reviewguard.agents.verifier import (
+    VerifierDecision,
+    extract_evidence,
+    verification_history,
+)
 from reviewguard.context.review import ReviewPrompt
+from reviewguard.prompts.verification import CANDIDATE_INSTRUCTIONS
 from reviewguard.review.agent_review import AGENT_INSTRUCTIONS, exploration_details
+from reviewguard.review.findings import NormalizedFindings
 from reviewguard.review.single import (
     PreparedPrompt,
     ReviewStageError,
@@ -30,6 +37,8 @@ from reviewguard.schemas.agent import (
 )
 from reviewguard.schemas.model import ModelTurn, TokenUsage, ToolCall, ToolDefinition
 from reviewguard.schemas.review import (
+    Candidate,
+    CandidateVerification,
     ExplorationDetails,
     Finding,
     ReviewIssue,
@@ -38,6 +47,11 @@ from reviewguard.schemas.review import (
     ReviewSnapshot,
     ReviewStatus,
     ReviewTokenUsage,
+    Verdict,
+    VerificationDetails,
+    VerificationEvidence,
+    VerificationRunStatus,
+    VerificationStatus,
 )
 from reviewguard.schemas.workflow import (
     RunId,
@@ -86,6 +100,10 @@ class WorkflowDependencies:
         [list[Finding], ReviewSnapshot, ReviewPrompt], tuple[list[Finding], bool]
     ]
     is_cancelled: Callable[[], bool] | None = None
+    normalize: (
+        Callable[[list[Finding], ReviewSnapshot, ReviewPrompt], NormalizedFindings]
+        | None
+    ) = None
 
 
 def validate_run_id(run_id: str) -> None:
@@ -106,6 +124,7 @@ async def run_review_graph(
     model: str,
     budget: WorkflowBudget,
     pause_before: tuple[WorkflowNode, ...] = (),
+    verify_findings: bool = False,
 ) -> WorkflowState:
     """开始审查，或在省略 request 时恢复同一授权范围内的运行。
 
@@ -130,6 +149,7 @@ async def run_review_graph(
                 request=request,
                 model=model,
                 budget=budget,
+                verify_findings=verify_findings,
             )
             result = await graph.ainvoke(
                 {"state": initial.model_dump_json()}, config, durability="sync"
@@ -161,10 +181,15 @@ async def run_review_graph(
                 tool_calls=saved.tool_calls,
                 context_bytes=saved.context_bytes,
             )
-            nodes.unknown_model_attempt = next_node == "model"
+            nodes.unknown_model_attempt = next_node in {"model", "verify"}
             if (
                 saved.snapshot is not None
-                and saved.status is None
+                and (
+                    saved.status is None
+                    or next_node in {"reserve_verification", "verify"}
+                    or pending_output
+                    and bool(saved.candidates)
+                )
                 and nodes.limit(saved) is None
             ):
                 await nodes.restore(saved)
@@ -214,7 +239,9 @@ class _Nodes:
         graph.add_conditional_edges("reserve_model", _after_reserve)
         graph.add_conditional_edges("model", _after_model)
         graph.add_conditional_edges("tool", _after_tool)
-        graph.add_edge("locate", "report")
+        graph.add_conditional_edges("locate", _after_locate)
+        graph.add_conditional_edges("reserve_verification", _after_reserve_verification)
+        graph.add_edge("verify", "reserve_verification")
         graph.add_edge("report", END)
         return graph.compile(checkpointer=checkpointer, interrupt_before=pause_before)
 
@@ -227,6 +254,8 @@ class _Nodes:
             "model": self.model,
             "tool": self.tool,
             "locate": self.locate,
+            "reserve_verification": self.reserve_verification,
+            "verify": self.verify,
             "report": self.report,
         }
 
@@ -293,19 +322,26 @@ class _Nodes:
                 or restored.digest != state.diff_digest
             ):
                 raise WorkflowError("原仓库快照已失效，请新建审查")
-            self._load_inputs(restored, state.budget.max_input_bytes)
+            self._load_inputs(restored, state)
             if self.prompt is None or self.registry is None:
                 raise WorkflowError("原仓库快照已失效，请新建审查")
             saved_instructions = state.history.messages[:2]
-            if saved_instructions != self._instructions(self.prompt):
+            if saved_instructions != self._instructions(
+                self.prompt, state.verify_findings
+            ):
                 raise WorkflowError("原审查提示版本不兼容，请新建审查")
         except ReviewStageError:
             raise WorkflowError("无法复验原仓库快照，请新建审查") from None
 
     def _load_inputs(
-        self, captured: WorkflowInput, max_input_bytes: int
+        self, captured: WorkflowInput, state: WorkflowState
     ) -> PreparedPrompt[ReviewPrompt]:
-        prepared = captured.prepare(max_input_bytes - len(AGENT_INSTRUCTIONS.encode()))
+        instructions = AGENT_INSTRUCTIONS
+        if state.verify_findings:
+            instructions += CANDIDATE_INSTRUCTIONS
+        prepared = captured.prepare(
+            state.budget.max_input_bytes - len(instructions.encode())
+        )
         self.prompt = prepared.payload
         self.registry = (
             captured.tools() if self.prompt is not None and captured.tools else None
@@ -315,10 +351,14 @@ class _Nodes:
     @staticmethod
     def _instructions(
         prompt: ReviewPrompt,
+        verify_findings: bool,
     ) -> tuple[InstructionMessage, InstructionMessage]:
         return (
             InstructionMessage(
-                role="system", content=prompt.system_message + AGENT_INSTRUCTIONS
+                role="system",
+                content=prompt.system_message
+                + AGENT_INSTRUCTIONS
+                + (CANDIDATE_INSTRUCTIONS if verify_findings else ""),
             ),
             InstructionMessage(role="user", content=prompt.user_message),
         )
@@ -340,7 +380,7 @@ class _Nodes:
         if captured.tools is None:
             return state.model_copy(update={"status": ReviewStatus.EMPTY_DIFF})
         try:
-            prepared = self._load_inputs(captured, state.budget.max_input_bytes)
+            prepared = self._load_inputs(captured, state)
         except ReviewStageError as error:
             return _fail(state, "prompt", error)
         state = state.model_copy(
@@ -363,7 +403,9 @@ class _Nodes:
                 }
             )
         assert self.registry is not None
-        state = _append(state, *self._instructions(prepared.payload))
+        state = _append(
+            state, *self._instructions(prepared.payload, state.verify_findings)
+        )
         return state.model_copy(
             update={
                 "context_bytes": state.context_bytes
@@ -475,12 +517,53 @@ class _Nodes:
 
     async def locate(self, state: WorkflowState) -> WorkflowState:
         if reason := self.limit(state):
-            return _stop(state, reason, stage="locate")
+            stopped = _stop(state, reason, stage="locate")
+            if state.verify_findings:
+                candidates = tuple(
+                    Candidate(
+                        candidate_id=f"candidate-{index + 1}",
+                        finding=finding,
+                        located=False,
+                    )
+                    for index, finding in enumerate(state.findings)
+                )
+                stopped = stopped.model_copy(update={"candidates": candidates})
+            return stopped
         assert state.snapshot is not None and self.prompt is not None
         try:
-            findings, unlocated = self.deps.locate(
-                list(state.findings), state.snapshot, self.prompt
-            )
+            candidates = ()
+            if state.verify_findings:
+                assert self.deps.normalize is not None
+                normalized = self.deps.normalize(
+                    list(state.findings), state.snapshot, self.prompt
+                )
+                representatives = {
+                    next(
+                        index
+                        for index in entry.source_indices
+                        if normalized.candidates[index] == entry.finding
+                    )
+                    for entry in normalized.located
+                }
+                unlocated_indices = set(normalized.unlocated_indices)
+                unlocated = bool(unlocated_indices)
+                candidates = tuple(
+                    Candidate(
+                        candidate_id=f"candidate-{index + 1}",
+                        finding=normalized.candidates[index],
+                        located=index in representatives,
+                    )
+                    for index in sorted(
+                        range(len(normalized.candidates)),
+                        key=lambda item: (normalized.candidates[item].severity, item),
+                    )
+                    if index in representatives or index in unlocated_indices
+                )
+                findings = [entry.finding for entry in normalized.located]
+            else:
+                findings, unlocated = self.deps.locate(
+                    list(state.findings), state.snapshot, self.prompt
+                )
             issue = review_completion_issue(
                 unlocated_findings=unlocated,
                 omitted_changes=state.omitted_changes,
@@ -489,18 +572,140 @@ class _Nodes:
             )
         except ReviewStageError as error:
             return _fail(state, "locate", error)
-        if reason := self.limit(state):
+        if not candidates and (reason := self.limit(state)):
             return _stop(state, reason, stage="locate")
         return state.model_copy(
             update={
                 "findings": tuple(findings),
+                "candidates": candidates,
                 "issue": issue,
                 "status": ReviewStatus.PARTIAL if issue else ReviewStatus.COMPLETED,
             }
         )
 
+    async def reserve_verification(self, state: WorkflowState) -> WorkflowState:
+        results = list(state.verification_results)
+        for candidate in state.candidates[len(results) :]:
+            if reason := self.limit(state):
+                results.append(_skip(candidate, reason))
+                continue
+            if not candidate.located:
+                results.append(
+                    _insufficient(
+                        candidate, "候选位置无法映射到已提交给 Reviewer 的变更行"
+                    )
+                )
+                continue
+            if not candidate.finding.trigger or not candidate.finding.impact:
+                results.append(_insufficient(candidate, "候选缺少触发条件或影响"))
+                continue
+            if state.verification_calls >= state.budget.max_verification_candidates:
+                results.append(_skip(candidate, "candidate_limit"))
+                continue
+            if state.model_steps >= state.budget.max_model_steps:
+                results.append(_skip(candidate, "step_limit"))
+                continue
+            if state.tool_calls >= state.budget.max_tool_calls:
+                results.append(_skip(candidate, "tool_call_limit"))
+                continue
+
+            assert self.registry is not None and self.prompt is not None
+            assert state.snapshot is not None
+            state = state.model_copy(update={"tool_calls": state.tool_calls + 1})
+            try:
+                async with asyncio.timeout(self.remaining(state.budget)):
+                    evidence = await extract_evidence(
+                        self.registry,
+                        state.snapshot,
+                        state.request.repository_id,
+                        self.prompt,
+                        candidate,
+                    )
+            except TimeoutError:
+                results.append(_skip(candidate, "timeout"))
+                continue
+            if not evidence:
+                results.append(
+                    _insufficient(candidate, "固定快照无法支持候选的引用位置")
+                )
+                continue
+
+            history = verification_history(candidate, evidence)
+            input_bytes = sum(
+                len(message.content.encode()) for message in history.messages
+            )
+            context_bytes = state.context_bytes + sum(
+                exploration_json_bytes(message.model_dump(mode="json"))
+                for message in history.messages
+            )
+            if (
+                input_bytes > state.budget.max_input_bytes
+                or context_bytes > state.budget.max_context_bytes
+            ):
+                results.append(_skip(candidate, "context_limit", evidence))
+                continue
+            return state.model_copy(
+                update={
+                    "verification_results": tuple(results),
+                    "pending_evidence": evidence,
+                    "verification_calls": state.verification_calls + 1,
+                    "model_steps": state.model_steps + 1,
+                    "context_bytes": context_bytes,
+                }
+            )
+        return state.model_copy(update={"verification_results": tuple(results)})
+
+    async def verify(self, state: WorkflowState) -> WorkflowState:
+        candidate = state.candidates[len(state.verification_results)]
+        evidence = state.pending_evidence
+        usage = None
+        if self.unknown_model_attempt:
+            self.unknown_model_attempt = False
+            result = _verification_failure(candidate, evidence, "model_outcome_unknown")
+        elif reason := self.limit(state):
+            result = _skip(candidate, reason, evidence)
+        else:
+            try:
+                async with asyncio.timeout(self.remaining(state.budget)):
+                    turn = await self.deps.generate(
+                        verification_history(candidate, evidence),
+                        (),
+                        state.model,
+                        state.budget.max_output_tokens,
+                        self.remaining(state.budget),
+                    )
+                usage = turn.usage
+                if turn.finish_reason == "stop":
+                    result = VerifierDecision.model_validate_json(
+                        turn.message.content or ""
+                    ).bind(candidate, evidence)
+                else:
+                    result = _verification_failure(
+                        candidate, evidence, "invalid_verifier_output"
+                    )
+            except TimeoutError:
+                result = _verification_failure(candidate, evidence, "timeout")
+            except ReviewStageError as error:
+                usage = error.usage
+                result = _verification_failure(candidate, evidence, error.code)
+            except ValidationError:
+                result = _verification_failure(
+                    candidate, evidence, "invalid_verifier_output"
+                )
+
+        return state.model_copy(
+            update={
+                "pending_evidence": (),
+                "verification_results": (*state.verification_results, result),
+                "usage": _add_usage(state.usage, usage),
+                "verification_usage": _add_usage(state.verification_usage, usage),
+            }
+        )
+
     async def report(self, state: WorkflowState) -> WorkflowState:
         assert state.status is not None
+        if state.verify_findings and state.candidates:
+            state = _merge_verification(state)
         exploration = _exploration(state)
         return state.model_copy(
             update={
@@ -514,12 +719,85 @@ class _Nodes:
                     issue=state.issue,
                     findings=list(state.findings),
                     exploration=exploration,
+                    verification=VerificationDetails(
+                        results=state.verification_results,
+                        max_candidates=state.budget.max_verification_candidates,
+                        model_calls=state.verification_calls,
+                        usage=state.verification_usage,
+                    )
+                    if state.verify_findings
+                    else None,
                     coverage=state.coverage
                     if state.status == ReviewStatus.PARTIAL or exploration
                     else None,
                 )
             }
         )
+
+
+def _insufficient(candidate: Candidate, reason: str) -> CandidateVerification:
+    return CandidateVerification(
+        candidate=candidate,
+        status=VerificationRunStatus.COMPLETED,
+        verdict=Verdict.INSUFFICIENT,
+        reason=reason,
+    )
+
+
+def _skip(
+    candidate: Candidate, reason: str, evidence: tuple[VerificationEvidence, ...] = ()
+) -> CandidateVerification:
+    return CandidateVerification(
+        candidate=candidate,
+        status=VerificationRunStatus.SKIPPED,
+        reason=reason,
+        evidence=evidence,
+    )
+
+
+def _verification_failure(
+    candidate: Candidate, evidence: tuple[VerificationEvidence, ...], reason: str
+) -> CandidateVerification:
+    return CandidateVerification(
+        candidate=candidate,
+        status=VerificationRunStatus.FAILED,
+        reason=reason,
+        evidence=evidence,
+    )
+
+
+def _merge_verification(state: WorkflowState) -> WorkflowState:
+    findings = [
+        result.candidate.finding.model_copy(
+            update={
+                "verification": VerificationStatus(result.verdict)
+                if result.verdict in {Verdict.CONFIRMED, Verdict.REJECTED}
+                else VerificationStatus.UNVERIFIED,
+            }
+        )
+        for result in state.verification_results
+        if result.candidate.located
+    ]
+    status, issue = state.status, state.issue
+    if any(
+        result.status != VerificationRunStatus.COMPLETED
+        for result in state.verification_results
+    ):
+        cancelled = any(
+            result.status == VerificationRunStatus.SKIPPED
+            and result.reason == "cancelled"
+            for result in state.verification_results
+        )
+        status = ReviewStatus.CANCELLED if cancelled else ReviewStatus.PARTIAL
+        if cancelled or issue is None:
+            issue = ReviewIssue(
+                stage="verify",
+                code="cancelled" if cancelled else "verification_incomplete",
+                message="审查已取消" if cancelled else "部分候选未完成独立验证",
+            )
+    return state.model_copy(
+        update={"findings": tuple(findings), "status": status, "issue": issue}
+    )
 
 
 def _append(state: WorkflowState, *messages: AgentMessage) -> WorkflowState:
@@ -628,3 +906,11 @@ def _after_tool(data: _GraphState) -> Literal["report", "tool", "reserve_model"]
     if state.status:
         return "report"
     return "tool" if _pending(state.history) else "reserve_model"
+
+
+def _after_locate(data: _GraphState) -> Literal["report", "reserve_verification"]:
+    return "reserve_verification" if _decode(data).candidates else "report"
+
+
+def _after_reserve_verification(data: _GraphState) -> Literal["report", "verify"]:
+    return "verify" if _decode(data).pending_evidence else "report"

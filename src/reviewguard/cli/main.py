@@ -82,7 +82,7 @@ def review(
         _OutputFormat, typer.Option("--format", help="报告输出格式。")
     ] = _OutputFormat.TERMINAL,
     mode: Annotated[
-        ReviewMode, typer.Option(help="基础审查、只读 Agent 或 LangGraph 工作流。")
+        ReviewMode, typer.Option(help="审查模式，可选 verified 以独立验证候选。")
     ] = ReviewMode.BASIC,
     model: Annotated[
         str, typer.Option(envvar="LLM_MODEL", help="百炼模型名称。")
@@ -109,14 +109,18 @@ def review(
                 param_hint="--resume",
             )
         if mode == ReviewMode.AGENT:
-            raise typer.BadParameter("恢复仅支持 workflow 模式。", param_hint="--mode")
-        mode = ReviewMode.WORKFLOW
+            raise typer.BadParameter("恢复需要工作流模式。", param_hint="--mode")
+        if mode == ReviewMode.BASIC:
+            mode = ReviewMode.WORKFLOW
         source = None
     else:
         source = _source(staged=staged, unstaged=unstaged, base=base, head=head)
-        if checkpoint is not None and mode != ReviewMode.WORKFLOW:
+        if checkpoint is not None and mode not in {
+            ReviewMode.WORKFLOW,
+            ReviewMode.VERIFIED,
+        }:
             raise typer.BadParameter(
-                "检查点需要 --mode workflow。", param_hint="--checkpoint"
+                "检查点需要 --mode workflow 或 verified。", param_hint="--checkpoint"
             )
     if not model.strip():
         raise typer.BadParameter("模型名称必须为非空字符串。", param_hint="--model")
@@ -133,8 +137,15 @@ def review(
         else None
     )
     try:
-        if mode == ReviewMode.WORKFLOW:
-            report = _workflow(directory, request, model.strip(), checkpoint, resume)
+        if mode in {ReviewMode.WORKFLOW, ReviewMode.VERIFIED}:
+            report = _workflow(
+                directory,
+                request,
+                model.strip(),
+                checkpoint,
+                resume,
+                verify_findings=mode == ReviewMode.VERIFIED,
+            )
         else:
             assert request is not None
             report = run_review(directory, request, model=model.strip(), mode=mode)
@@ -160,6 +171,8 @@ def _workflow(
     model: str,
     checkpoint: Path | None,
     resume: str | None,
+    *,
+    verify_findings: bool,
 ) -> ReviewReport:
     from reviewguard.bootstrap import run_workflow_review
     from reviewguard.persistence.workflow import WorkflowStorageError
@@ -170,7 +183,12 @@ def _workflow(
         typer.echo(f"工作流运行 ID {run_id}", err=True)
     try:
         return run_workflow_review(
-            directory, request, model=model, checkpoint_path=checkpoint, run_id=run_id
+            directory,
+            request,
+            model=model,
+            checkpoint_path=checkpoint,
+            run_id=run_id,
+            verify_findings=verify_findings,
         )
     except (WorkflowError, WorkflowStorageError) as error:
         typer.echo(str(error), err=True)

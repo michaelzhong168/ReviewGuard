@@ -55,7 +55,8 @@ def normalize_findings(
     )
     originals = tuple(candidate.model_copy(deep=True) for candidate in candidates)
     groups: dict[
-        tuple[str, DiffSide, int, int, str, str, VerificationStatus], list[int]
+        tuple[str, DiffSide, int, int, str, str, str, str, VerificationStatus],
+        list[int],
     ] = {}
     unlocated_indices: list[int] = []
 
@@ -119,7 +120,7 @@ def _index_diff_locations(
 
 def _finding_key(
     finding: Finding,
-) -> tuple[str, DiffSide, int, int, str, str, VerificationStatus]:
+) -> tuple[str, DiffSide, int, int, str, str, str, str, VerificationStatus]:
     location = finding.location
     return (
         location.path,
@@ -128,6 +129,8 @@ def _finding_key(
         location.end_line,
         " ".join(finding.title.split()),
         " ".join(finding.description.split()),
+        " ".join((finding.trigger or "").split()),
+        " ".join((finding.impact or "").split()),
         finding.verification,
     )
 
