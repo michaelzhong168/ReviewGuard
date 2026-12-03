@@ -113,6 +113,7 @@ class WorkflowState(_WorkflowContract):
     events: tuple[WorkflowEvent, ...] = ()
     verify_findings: bool = False
     advanced_context: bool = False
+    compact_verification_context: bool = False
     context: ContextManifest | None = None
     candidates: tuple[Candidate, ...] = Field(default=(), repr=False)
     verification_results: tuple[CandidateVerification, ...] = Field(

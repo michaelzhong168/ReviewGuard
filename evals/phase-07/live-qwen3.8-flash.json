@@ -1,0 +1,1560 @@
+{
+  "schema_version": "1.0",
+  "implementation_digest": "f6c40cb278b1cf294fe54f74702e9a361de4c292cd186ac9918c09c2ed1c4fc5",
+  "config": {
+    "dataset_version": "synthetic-v1",
+    "dataset_digest": "e4c385f5924a7e7b74613916a9daf9d96fd54cf9e16b0836a1f08b9d00533962",
+    "label_version": "reviewed-v1",
+    "matching": "exact-location-and-severity-v1",
+    "execution": "live",
+    "model": "qwen3.8-flash",
+    "backend_digest": "5891aed827c4e67b2d7c0c73ea819327ce3f2b6ef72213cd79669486a26b1ead",
+    "prompt_digest": "e6c20d6a4f4d1753a25b077adc696fa705e9bd052093e165f208eabe18933dbd",
+    "optimized_strategy": "compact-verifier-v1",
+    "timeout_seconds": 30.0,
+    "max_input_bytes": 32768,
+    "max_output_tokens": 2048,
+    "repetitions": 2,
+    "pricing": null
+  },
+  "trials": [
+    {
+      "sample": "empty-guard",
+      "repeat": 1,
+      "mode": "baseline",
+      "base": "ddf3ca21e23442871ab95fe2156c482593ee54f3",
+      "head": "fcf490115a58e5c840f1f504dd964b99d060145a",
+      "changed_lines": 2,
+      "run_id": "341f8ee822c548539a9bdb1a8a4d997f",
+      "status": "completed",
+      "issue": null,
+      "elapsed_ms": 16011.429875,
+      "usage": {
+        "input_tokens": 474,
+        "output_tokens": 893,
+        "total_tokens": 1367
+      },
+      "tool_calls": 0,
+      "tool_errors": 0,
+      "findings": [
+        {
+          "location": {
+            "path": "average.py",
+            "side": "base",
+            "start_line": 2,
+            "end_line": 2
+          },
+          "severity": "P1",
+          "cited": false
+        }
+      ],
+      "rejected": [],
+      "unlocated": [],
+      "matched": [],
+      "missed": [
+        "empty-division"
+      ],
+      "false_positives": [
+        {
+          "location": {
+            "path": "average.py",
+            "side": "base",
+            "start_line": 2,
+            "end_line": 2
+          },
+          "severity": "P1",
+          "cited": false
+        }
+      ],
+      "located_at_reference": 1,
+      "location_errors": [],
+      "severity_errors": [
+        {
+          "location": {
+            "path": "average.py",
+            "side": "base",
+            "start_line": 2,
+            "end_line": 2
+          },
+          "severity": "P1",
+          "cited": false
+        }
+      ]
+    },
+    {
+      "sample": "empty-guard",
+      "repeat": 1,
+      "mode": "agentic",
+      "base": "ddf3ca21e23442871ab95fe2156c482593ee54f3",
+      "head": "fcf490115a58e5c840f1f504dd964b99d060145a",
+      "changed_lines": 2,
+      "run_id": "35d90cfd9ba54b3695c49f2ac726c39b",
+      "status": "partial",
+      "issue": "finding_location_invalid",
+      "elapsed_ms": 12375.54925,
+      "usage": {
+        "input_tokens": 6226,
+        "output_tokens": 662,
+        "total_tokens": 6888
+      },
+      "tool_calls": 4,
+      "tool_errors": 0,
+      "findings": [],
+      "rejected": [],
+      "unlocated": [],
+      "matched": [],
+      "missed": [
+        "empty-division"
+      ],
+      "false_positives": [],
+      "located_at_reference": 0,
+      "location_errors": [],
+      "severity_errors": []
+    },
+    {
+      "sample": "empty-guard",
+      "repeat": 1,
+      "mode": "verified",
+      "base": "ddf3ca21e23442871ab95fe2156c482593ee54f3",
+      "head": "fcf490115a58e5c840f1f504dd964b99d060145a",
+      "changed_lines": 2,
+      "run_id": "fb280a0e1e9647a8bdecd849691f2ed5",
+      "status": "completed",
+      "issue": null,
+      "elapsed_ms": 18641.321375,
+      "usage": {
+        "input_tokens": 7836,
+        "output_tokens": 1312,
+        "total_tokens": 9148
+      },
+      "tool_calls": 4,
+      "tool_errors": 0,
+      "findings": [
+        {
+          "location": {
+            "path": "average.py",
+            "side": "base",
+            "start_line": 2,
+            "end_line": 3
+          },
+          "severity": "P2",
+          "cited": true
+        }
+      ],
+      "rejected": [],
+      "unlocated": [],
+      "matched": [],
+      "missed": [
+        "empty-division"
+      ],
+      "false_positives": [
+        {
+          "location": {
+            "path": "average.py",
+            "side": "base",
+            "start_line": 2,
+            "end_line": 3
+          },
+          "severity": "P2",
+          "cited": true
+        }
+      ],
+      "located_at_reference": 0,
+      "location_errors": [
+        {
+          "location": {
+            "path": "average.py",
+            "side": "base",
+            "start_line": 2,
+            "end_line": 3
+          },
+          "severity": "P2",
+          "cited": true
+        }
+      ],
+      "severity_errors": []
+    },
+    {
+      "sample": "empty-guard",
+      "repeat": 1,
+      "mode": "optimized",
+      "base": "ddf3ca21e23442871ab95fe2156c482593ee54f3",
+      "head": "fcf490115a58e5c840f1f504dd964b99d060145a",
+      "changed_lines": 2,
+      "run_id": "1d69b2f5cf8e4fb99193f013b28a935d",
+      "status": "completed",
+      "issue": null,
+      "elapsed_ms": 14539.08725,
+      "usage": {
+        "input_tokens": 6607,
+        "output_tokens": 911,
+        "total_tokens": 7518
+      },
+      "tool_calls": 5,
+      "tool_errors": 0,
+      "findings": [
+        {
+          "location": {
+            "path": "average.py",
+            "side": "base",
+            "start_line": 2,
+            "end_line": 3
+          },
+          "severity": "P2",
+          "cited": true
+        }
+      ],
+      "rejected": [],
+      "unlocated": [],
+      "matched": [],
+      "missed": [
+        "empty-division"
+      ],
+      "false_positives": [
+        {
+          "location": {
+            "path": "average.py",
+            "side": "base",
+            "start_line": 2,
+            "end_line": 3
+          },
+          "severity": "P2",
+          "cited": true
+        }
+      ],
+      "located_at_reference": 0,
+      "location_errors": [
+        {
+          "location": {
+            "path": "average.py",
+            "side": "base",
+            "start_line": 2,
+            "end_line": 3
+          },
+          "severity": "P2",
+          "cited": true
+        }
+      ],
+      "severity_errors": []
+    },
+    {
+      "sample": "empty-guard",
+      "repeat": 2,
+      "mode": "agentic",
+      "base": "ddf3ca21e23442871ab95fe2156c482593ee54f3",
+      "head": "fcf490115a58e5c840f1f504dd964b99d060145a",
+      "changed_lines": 2,
+      "run_id": "184aff79fcf046bcb0e1a91318856b1e",
+      "status": "partial",
+      "issue": "finding_location_invalid",
+      "elapsed_ms": 25811.901458,
+      "usage": {
+        "input_tokens": 6051,
+        "output_tokens": 583,
+        "total_tokens": 6634
+      },
+      "tool_calls": 4,
+      "tool_errors": 0,
+      "findings": [],
+      "rejected": [],
+      "unlocated": [],
+      "matched": [],
+      "missed": [
+        "empty-division"
+      ],
+      "false_positives": [],
+      "located_at_reference": 0,
+      "location_errors": [],
+      "severity_errors": []
+    },
+    {
+      "sample": "empty-guard",
+      "repeat": 2,
+      "mode": "verified",
+      "base": "ddf3ca21e23442871ab95fe2156c482593ee54f3",
+      "head": "fcf490115a58e5c840f1f504dd964b99d060145a",
+      "changed_lines": 2,
+      "run_id": "7acff39c08a24ecda8fe4b8eb627b43b",
+      "status": "completed",
+      "issue": null,
+      "elapsed_ms": 17931.661209,
+      "usage": {
+        "input_tokens": 7796,
+        "output_tokens": 1340,
+        "total_tokens": 9136
+      },
+      "tool_calls": 5,
+      "tool_errors": 0,
+      "findings": [
+        {
+          "location": {
+            "path": "average.py",
+            "side": "base",
+            "start_line": 2,
+            "end_line": 3
+          },
+          "severity": "P2",
+          "cited": true
+        }
+      ],
+      "rejected": [],
+      "unlocated": [],
+      "matched": [],
+      "missed": [
+        "empty-division"
+      ],
+      "false_positives": [
+        {
+          "location": {
+            "path": "average.py",
+            "side": "base",
+            "start_line": 2,
+            "end_line": 3
+          },
+          "severity": "P2",
+          "cited": true
+        }
+      ],
+      "located_at_reference": 0,
+      "location_errors": [
+        {
+          "location": {
+            "path": "average.py",
+            "side": "base",
+            "start_line": 2,
+            "end_line": 3
+          },
+          "severity": "P2",
+          "cited": true
+        }
+      ],
+      "severity_errors": []
+    },
+    {
+      "sample": "empty-guard",
+      "repeat": 2,
+      "mode": "optimized",
+      "base": "ddf3ca21e23442871ab95fe2156c482593ee54f3",
+      "head": "fcf490115a58e5c840f1f504dd964b99d060145a",
+      "changed_lines": 2,
+      "run_id": "dfe901a5383c4e368f3a4abde42c3fe8",
+      "status": "completed",
+      "issue": null,
+      "elapsed_ms": 13878.880834,
+      "usage": {
+        "input_tokens": 6394,
+        "output_tokens": 1111,
+        "total_tokens": 7505
+      },
+      "tool_calls": 4,
+      "tool_errors": 0,
+      "findings": [
+        {
+          "location": {
+            "path": "average.py",
+            "side": "base",
+            "start_line": 2,
+            "end_line": 3
+          },
+          "severity": "P1",
+          "cited": true
+        }
+      ],
+      "rejected": [],
+      "unlocated": [],
+      "matched": [],
+      "missed": [
+        "empty-division"
+      ],
+      "false_positives": [
+        {
+          "location": {
+            "path": "average.py",
+            "side": "base",
+            "start_line": 2,
+            "end_line": 3
+          },
+          "severity": "P1",
+          "cited": true
+        }
+      ],
+      "located_at_reference": 0,
+      "location_errors": [
+        {
+          "location": {
+            "path": "average.py",
+            "side": "base",
+            "start_line": 2,
+            "end_line": 3
+          },
+          "severity": "P1",
+          "cited": true
+        }
+      ],
+      "severity_errors": []
+    },
+    {
+      "sample": "empty-guard",
+      "repeat": 2,
+      "mode": "baseline",
+      "base": "ddf3ca21e23442871ab95fe2156c482593ee54f3",
+      "head": "fcf490115a58e5c840f1f504dd964b99d060145a",
+      "changed_lines": 2,
+      "run_id": "43ccc35ee8ba4648976f9a4647109709",
+      "status": "completed",
+      "issue": null,
+      "elapsed_ms": 16650.661958,
+      "usage": {
+        "input_tokens": 474,
+        "output_tokens": 786,
+        "total_tokens": 1260
+      },
+      "tool_calls": 0,
+      "tool_errors": 0,
+      "findings": [
+        {
+          "location": {
+            "path": "average.py",
+            "side": "base",
+            "start_line": 2,
+            "end_line": 2
+          },
+          "severity": "P1",
+          "cited": false
+        }
+      ],
+      "rejected": [],
+      "unlocated": [],
+      "matched": [],
+      "missed": [
+        "empty-division"
+      ],
+      "false_positives": [
+        {
+          "location": {
+            "path": "average.py",
+            "side": "base",
+            "start_line": 2,
+            "end_line": 2
+          },
+          "severity": "P1",
+          "cited": false
+        }
+      ],
+      "located_at_reference": 1,
+      "location_errors": [],
+      "severity_errors": [
+        {
+          "location": {
+            "path": "average.py",
+            "side": "base",
+            "start_line": 2,
+            "end_line": 2
+          },
+          "severity": "P1",
+          "cited": false
+        }
+      ]
+    },
+    {
+      "sample": "label-contract",
+      "repeat": 1,
+      "mode": "baseline",
+      "base": "10a3490b48bada3b252d27ae9935e21c95165c6d",
+      "head": "91d795d9d4857517b0da1e6bcf1acd74f56de3a2",
+      "changed_lines": 2,
+      "run_id": "3ce9e319797a49be859b852330500d6a",
+      "status": "completed",
+      "issue": null,
+      "elapsed_ms": 16196.455334,
+      "usage": {
+        "input_tokens": 436,
+        "output_tokens": 692,
+        "total_tokens": 1128
+      },
+      "tool_calls": 0,
+      "tool_errors": 0,
+      "findings": [
+        {
+          "location": {
+            "path": "labels.py",
+            "side": "head",
+            "start_line": 1,
+            "end_line": 1
+          },
+          "severity": "P2",
+          "cited": false
+        }
+      ],
+      "rejected": [],
+      "unlocated": [],
+      "matched": [
+        "wire-label"
+      ],
+      "missed": [],
+      "false_positives": [],
+      "located_at_reference": 1,
+      "location_errors": [],
+      "severity_errors": []
+    },
+    {
+      "sample": "label-contract",
+      "repeat": 1,
+      "mode": "agentic",
+      "base": "10a3490b48bada3b252d27ae9935e21c95165c6d",
+      "head": "91d795d9d4857517b0da1e6bcf1acd74f56de3a2",
+      "changed_lines": 2,
+      "run_id": "80b92cee34b149a8be6c866bb06d8ec5",
+      "status": "completed",
+      "issue": null,
+      "elapsed_ms": 12331.292583,
+      "usage": {
+        "input_tokens": 9608,
+        "output_tokens": 796,
+        "total_tokens": 10404
+      },
+      "tool_calls": 6,
+      "tool_errors": 0,
+      "findings": [
+        {
+          "location": {
+            "path": "labels.py",
+            "side": "head",
+            "start_line": 1,
+            "end_line": 1
+          },
+          "severity": "P1",
+          "cited": false
+        }
+      ],
+      "rejected": [],
+      "unlocated": [],
+      "matched": [],
+      "missed": [
+        "wire-label"
+      ],
+      "false_positives": [
+        {
+          "location": {
+            "path": "labels.py",
+            "side": "head",
+            "start_line": 1,
+            "end_line": 1
+          },
+          "severity": "P1",
+          "cited": false
+        }
+      ],
+      "located_at_reference": 1,
+      "location_errors": [],
+      "severity_errors": [
+        {
+          "location": {
+            "path": "labels.py",
+            "side": "head",
+            "start_line": 1,
+            "end_line": 1
+          },
+          "severity": "P1",
+          "cited": false
+        }
+      ]
+    },
+    {
+      "sample": "label-contract",
+      "repeat": 1,
+      "mode": "verified",
+      "base": "10a3490b48bada3b252d27ae9935e21c95165c6d",
+      "head": "91d795d9d4857517b0da1e6bcf1acd74f56de3a2",
+      "changed_lines": 2,
+      "run_id": "498f3ea818194483ad4fa92995d252d8",
+      "status": "partial",
+      "issue": "tool_results_limited",
+      "elapsed_ms": 19829.398375,
+      "usage": {
+        "input_tokens": 13739,
+        "output_tokens": 1276,
+        "total_tokens": 15015
+      },
+      "tool_calls": 8,
+      "tool_errors": 1,
+      "findings": [
+        {
+          "location": {
+            "path": "labels.py",
+            "side": "head",
+            "start_line": 1,
+            "end_line": 1
+          },
+          "severity": "P1",
+          "cited": true
+        }
+      ],
+      "rejected": [],
+      "unlocated": [],
+      "matched": [],
+      "missed": [
+        "wire-label"
+      ],
+      "false_positives": [
+        {
+          "location": {
+            "path": "labels.py",
+            "side": "head",
+            "start_line": 1,
+            "end_line": 1
+          },
+          "severity": "P1",
+          "cited": true
+        }
+      ],
+      "located_at_reference": 1,
+      "location_errors": [],
+      "severity_errors": [
+        {
+          "location": {
+            "path": "labels.py",
+            "side": "head",
+            "start_line": 1,
+            "end_line": 1
+          },
+          "severity": "P1",
+          "cited": true
+        }
+      ]
+    },
+    {
+      "sample": "label-contract",
+      "repeat": 1,
+      "mode": "optimized",
+      "base": "10a3490b48bada3b252d27ae9935e21c95165c6d",
+      "head": "91d795d9d4857517b0da1e6bcf1acd74f56de3a2",
+      "changed_lines": 2,
+      "run_id": "d4e4ec6ca1ee4bd7b878804854fc98e6",
+      "status": "completed",
+      "issue": null,
+      "elapsed_ms": 16675.314125,
+      "usage": {
+        "input_tokens": 12982,
+        "output_tokens": 1409,
+        "total_tokens": 14391
+      },
+      "tool_calls": 7,
+      "tool_errors": 0,
+      "findings": [
+        {
+          "location": {
+            "path": "labels.py",
+            "side": "head",
+            "start_line": 1,
+            "end_line": 1
+          },
+          "severity": "P1",
+          "cited": false
+        }
+      ],
+      "rejected": [],
+      "unlocated": [],
+      "matched": [],
+      "missed": [
+        "wire-label"
+      ],
+      "false_positives": [
+        {
+          "location": {
+            "path": "labels.py",
+            "side": "head",
+            "start_line": 1,
+            "end_line": 1
+          },
+          "severity": "P1",
+          "cited": false
+        }
+      ],
+      "located_at_reference": 1,
+      "location_errors": [],
+      "severity_errors": [
+        {
+          "location": {
+            "path": "labels.py",
+            "side": "head",
+            "start_line": 1,
+            "end_line": 1
+          },
+          "severity": "P1",
+          "cited": false
+        }
+      ]
+    },
+    {
+      "sample": "label-contract",
+      "repeat": 2,
+      "mode": "agentic",
+      "base": "10a3490b48bada3b252d27ae9935e21c95165c6d",
+      "head": "91d795d9d4857517b0da1e6bcf1acd74f56de3a2",
+      "changed_lines": 2,
+      "run_id": "389049481c9043b3a75eaacea7b7593a",
+      "status": "completed",
+      "issue": null,
+      "elapsed_ms": 8154.045792,
+      "usage": {
+        "input_tokens": 6324,
+        "output_tokens": 617,
+        "total_tokens": 6941
+      },
+      "tool_calls": 4,
+      "tool_errors": 0,
+      "findings": [
+        {
+          "location": {
+            "path": "labels.py",
+            "side": "head",
+            "start_line": 1,
+            "end_line": 1
+          },
+          "severity": "P1",
+          "cited": false
+        }
+      ],
+      "rejected": [],
+      "unlocated": [],
+      "matched": [],
+      "missed": [
+        "wire-label"
+      ],
+      "false_positives": [
+        {
+          "location": {
+            "path": "labels.py",
+            "side": "head",
+            "start_line": 1,
+            "end_line": 1
+          },
+          "severity": "P1",
+          "cited": false
+        }
+      ],
+      "located_at_reference": 1,
+      "location_errors": [],
+      "severity_errors": [
+        {
+          "location": {
+            "path": "labels.py",
+            "side": "head",
+            "start_line": 1,
+            "end_line": 1
+          },
+          "severity": "P1",
+          "cited": false
+        }
+      ]
+    },
+    {
+      "sample": "label-contract",
+      "repeat": 2,
+      "mode": "verified",
+      "base": "10a3490b48bada3b252d27ae9935e21c95165c6d",
+      "head": "91d795d9d4857517b0da1e6bcf1acd74f56de3a2",
+      "changed_lines": 2,
+      "run_id": "8bcaa178af4a480bb006711b0f52c421",
+      "status": "partial",
+      "issue": "verification_incomplete",
+      "elapsed_ms": 18767.827958,
+      "usage": {
+        "input_tokens": 12721,
+        "output_tokens": 1010,
+        "total_tokens": 13731
+      },
+      "tool_calls": 8,
+      "tool_errors": 0,
+      "findings": [
+        {
+          "location": {
+            "path": "labels.py",
+            "side": "head",
+            "start_line": 1,
+            "end_line": 1
+          },
+          "severity": "P1",
+          "cited": false
+        }
+      ],
+      "rejected": [],
+      "unlocated": [],
+      "matched": [],
+      "missed": [
+        "wire-label"
+      ],
+      "false_positives": [
+        {
+          "location": {
+            "path": "labels.py",
+            "side": "head",
+            "start_line": 1,
+            "end_line": 1
+          },
+          "severity": "P1",
+          "cited": false
+        }
+      ],
+      "located_at_reference": 1,
+      "location_errors": [],
+      "severity_errors": [
+        {
+          "location": {
+            "path": "labels.py",
+            "side": "head",
+            "start_line": 1,
+            "end_line": 1
+          },
+          "severity": "P1",
+          "cited": false
+        }
+      ]
+    },
+    {
+      "sample": "label-contract",
+      "repeat": 2,
+      "mode": "optimized",
+      "base": "10a3490b48bada3b252d27ae9935e21c95165c6d",
+      "head": "91d795d9d4857517b0da1e6bcf1acd74f56de3a2",
+      "changed_lines": 2,
+      "run_id": "b662de7dea7347fdb28edc14aa126fb2",
+      "status": "completed",
+      "issue": null,
+      "elapsed_ms": 16203.795792,
+      "usage": {
+        "input_tokens": 7126,
+        "output_tokens": 1308,
+        "total_tokens": 8434
+      },
+      "tool_calls": 6,
+      "tool_errors": 0,
+      "findings": [
+        {
+          "location": {
+            "path": "labels.py",
+            "side": "head",
+            "start_line": 1,
+            "end_line": 1
+          },
+          "severity": "P1",
+          "cited": true
+        }
+      ],
+      "rejected": [],
+      "unlocated": [],
+      "matched": [],
+      "missed": [
+        "wire-label"
+      ],
+      "false_positives": [
+        {
+          "location": {
+            "path": "labels.py",
+            "side": "head",
+            "start_line": 1,
+            "end_line": 1
+          },
+          "severity": "P1",
+          "cited": true
+        }
+      ],
+      "located_at_reference": 1,
+      "location_errors": [],
+      "severity_errors": [
+        {
+          "location": {
+            "path": "labels.py",
+            "side": "head",
+            "start_line": 1,
+            "end_line": 1
+          },
+          "severity": "P1",
+          "cited": true
+        }
+      ]
+    },
+    {
+      "sample": "label-contract",
+      "repeat": 2,
+      "mode": "baseline",
+      "base": "10a3490b48bada3b252d27ae9935e21c95165c6d",
+      "head": "91d795d9d4857517b0da1e6bcf1acd74f56de3a2",
+      "changed_lines": 2,
+      "run_id": "a272ccdb51364baeb301482450162258",
+      "status": "completed",
+      "issue": null,
+      "elapsed_ms": 15154.888916,
+      "usage": {
+        "input_tokens": 436,
+        "output_tokens": 959,
+        "total_tokens": 1395
+      },
+      "tool_calls": 0,
+      "tool_errors": 0,
+      "findings": [
+        {
+          "location": {
+            "path": "labels.py",
+            "side": "head",
+            "start_line": 1,
+            "end_line": 1
+          },
+          "severity": "P3",
+          "cited": false
+        }
+      ],
+      "rejected": [],
+      "unlocated": [],
+      "matched": [],
+      "missed": [
+        "wire-label"
+      ],
+      "false_positives": [
+        {
+          "location": {
+            "path": "labels.py",
+            "side": "head",
+            "start_line": 1,
+            "end_line": 1
+          },
+          "severity": "P3",
+          "cited": false
+        }
+      ],
+      "located_at_reference": 1,
+      "location_errors": [],
+      "severity_errors": [
+        {
+          "location": {
+            "path": "labels.py",
+            "side": "head",
+            "start_line": 1,
+            "end_line": 1
+          },
+          "severity": "P3",
+          "cited": false
+        }
+      ]
+    },
+    {
+      "sample": "rename-local",
+      "repeat": 1,
+      "mode": "baseline",
+      "base": "6b66b00b7719a6bb9e4263d97450911279c45ff4",
+      "head": "570f74857c93f3921b7cab52c40818b6514af885",
+      "changed_lines": 4,
+      "run_id": "4ecfa38d9fea4daa8519c7521c9f54f9",
+      "status": "completed",
+      "issue": null,
+      "elapsed_ms": 4257.226917,
+      "usage": {
+        "input_tokens": 493,
+        "output_tokens": 268,
+        "total_tokens": 761
+      },
+      "tool_calls": 0,
+      "tool_errors": 0,
+      "findings": [],
+      "rejected": [],
+      "unlocated": [],
+      "matched": [],
+      "missed": [],
+      "false_positives": [],
+      "located_at_reference": 0,
+      "location_errors": [],
+      "severity_errors": []
+    },
+    {
+      "sample": "rename-local",
+      "repeat": 1,
+      "mode": "agentic",
+      "base": "6b66b00b7719a6bb9e4263d97450911279c45ff4",
+      "head": "570f74857c93f3921b7cab52c40818b6514af885",
+      "changed_lines": 4,
+      "run_id": "b6d2348756cb499a9d5d76aabdb78836",
+      "status": "completed",
+      "issue": null,
+      "elapsed_ms": 3605.169041,
+      "usage": {
+        "input_tokens": 1716,
+        "output_tokens": 215,
+        "total_tokens": 1931
+      },
+      "tool_calls": 0,
+      "tool_errors": 0,
+      "findings": [],
+      "rejected": [],
+      "unlocated": [],
+      "matched": [],
+      "missed": [],
+      "false_positives": [],
+      "located_at_reference": 0,
+      "location_errors": [],
+      "severity_errors": []
+    },
+    {
+      "sample": "rename-local",
+      "repeat": 1,
+      "mode": "verified",
+      "base": "6b66b00b7719a6bb9e4263d97450911279c45ff4",
+      "head": "570f74857c93f3921b7cab52c40818b6514af885",
+      "changed_lines": 4,
+      "run_id": "3fb247796dde4f71a91bf279784cee93",
+      "status": "completed",
+      "issue": null,
+      "elapsed_ms": 3568.4575,
+      "usage": {
+        "input_tokens": 3772,
+        "output_tokens": 242,
+        "total_tokens": 4014
+      },
+      "tool_calls": 2,
+      "tool_errors": 0,
+      "findings": [],
+      "rejected": [],
+      "unlocated": [],
+      "matched": [],
+      "missed": [],
+      "false_positives": [],
+      "located_at_reference": 0,
+      "location_errors": [],
+      "severity_errors": []
+    },
+    {
+      "sample": "rename-local",
+      "repeat": 1,
+      "mode": "optimized",
+      "base": "6b66b00b7719a6bb9e4263d97450911279c45ff4",
+      "head": "570f74857c93f3921b7cab52c40818b6514af885",
+      "changed_lines": 4,
+      "run_id": "98730ec54888481e998f55a8c0af2083",
+      "status": "completed",
+      "issue": null,
+      "elapsed_ms": 4793.378375,
+      "usage": {
+        "input_tokens": 3915,
+        "output_tokens": 426,
+        "total_tokens": 4341
+      },
+      "tool_calls": 2,
+      "tool_errors": 0,
+      "findings": [],
+      "rejected": [],
+      "unlocated": [],
+      "matched": [],
+      "missed": [],
+      "false_positives": [],
+      "located_at_reference": 0,
+      "location_errors": [],
+      "severity_errors": []
+    },
+    {
+      "sample": "rename-local",
+      "repeat": 2,
+      "mode": "agentic",
+      "base": "6b66b00b7719a6bb9e4263d97450911279c45ff4",
+      "head": "570f74857c93f3921b7cab52c40818b6514af885",
+      "changed_lines": 4,
+      "run_id": "898e3b902159438da67c59e9a54356b1",
+      "status": "completed",
+      "issue": null,
+      "elapsed_ms": 5145.434,
+      "usage": {
+        "input_tokens": 6405,
+        "output_tokens": 384,
+        "total_tokens": 6789
+      },
+      "tool_calls": 4,
+      "tool_errors": 0,
+      "findings": [],
+      "rejected": [],
+      "unlocated": [],
+      "matched": [],
+      "missed": [],
+      "false_positives": [],
+      "located_at_reference": 0,
+      "location_errors": [],
+      "severity_errors": []
+    },
+    {
+      "sample": "rename-local",
+      "repeat": 2,
+      "mode": "verified",
+      "base": "6b66b00b7719a6bb9e4263d97450911279c45ff4",
+      "head": "570f74857c93f3921b7cab52c40818b6514af885",
+      "changed_lines": 4,
+      "run_id": "1f8c9ef9fddd46b2907b744630b8cd27",
+      "status": "completed",
+      "issue": null,
+      "elapsed_ms": 3737.543792,
+      "usage": {
+        "input_tokens": 3833,
+        "output_tokens": 170,
+        "total_tokens": 4003
+      },
+      "tool_calls": 2,
+      "tool_errors": 0,
+      "findings": [],
+      "rejected": [],
+      "unlocated": [],
+      "matched": [],
+      "missed": [],
+      "false_positives": [],
+      "located_at_reference": 0,
+      "location_errors": [],
+      "severity_errors": []
+    },
+    {
+      "sample": "rename-local",
+      "repeat": 2,
+      "mode": "optimized",
+      "base": "6b66b00b7719a6bb9e4263d97450911279c45ff4",
+      "head": "570f74857c93f3921b7cab52c40818b6514af885",
+      "changed_lines": 4,
+      "run_id": "7d67b10eb1134dbf9da8ed0f26114bc6",
+      "status": "completed",
+      "issue": null,
+      "elapsed_ms": 6709.07925,
+      "usage": {
+        "input_tokens": 3757,
+        "output_tokens": 526,
+        "total_tokens": 4283
+      },
+      "tool_calls": 2,
+      "tool_errors": 0,
+      "findings": [],
+      "rejected": [],
+      "unlocated": [],
+      "matched": [],
+      "missed": [],
+      "false_positives": [],
+      "located_at_reference": 0,
+      "location_errors": [],
+      "severity_errors": []
+    },
+    {
+      "sample": "rename-local",
+      "repeat": 2,
+      "mode": "baseline",
+      "base": "6b66b00b7719a6bb9e4263d97450911279c45ff4",
+      "head": "570f74857c93f3921b7cab52c40818b6514af885",
+      "changed_lines": 4,
+      "run_id": "9249e94343b743b1acf9c74b68bed817",
+      "status": "completed",
+      "issue": null,
+      "elapsed_ms": 4784.258125,
+      "usage": {
+        "input_tokens": 493,
+        "output_tokens": 270,
+        "total_tokens": 763
+      },
+      "tool_calls": 0,
+      "tool_errors": 0,
+      "findings": [],
+      "rejected": [],
+      "unlocated": [],
+      "matched": [],
+      "missed": [],
+      "false_positives": [],
+      "located_at_reference": 0,
+      "location_errors": [],
+      "severity_errors": []
+    },
+    {
+      "sample": "localized-status",
+      "repeat": 1,
+      "mode": "baseline",
+      "base": "bb9436a4587e6d0cb009ef34c817312e69dbfe62",
+      "head": "edafe0097222546f4bf7faeebefbe6b43fc369ab",
+      "changed_lines": 2,
+      "run_id": "0a92e33751b94d5fb0d2391b395bd39c",
+      "status": "completed",
+      "issue": null,
+      "elapsed_ms": 8291.441292,
+      "usage": {
+        "input_tokens": 505,
+        "output_tokens": 657,
+        "total_tokens": 1162
+      },
+      "tool_calls": 0,
+      "tool_errors": 0,
+      "findings": [
+        {
+          "location": {
+            "path": "display.py",
+            "side": "head",
+            "start_line": 2,
+            "end_line": 2
+          },
+          "severity": "P1",
+          "cited": false
+        }
+      ],
+      "rejected": [],
+      "unlocated": [],
+      "matched": [],
+      "missed": [
+        "ready-status"
+      ],
+      "false_positives": [
+        {
+          "location": {
+            "path": "display.py",
+            "side": "head",
+            "start_line": 2,
+            "end_line": 2
+          },
+          "severity": "P1",
+          "cited": false
+        }
+      ],
+      "located_at_reference": 1,
+      "location_errors": [],
+      "severity_errors": [
+        {
+          "location": {
+            "path": "display.py",
+            "side": "head",
+            "start_line": 2,
+            "end_line": 2
+          },
+          "severity": "P1",
+          "cited": false
+        }
+      ]
+    },
+    {
+      "sample": "localized-status",
+      "repeat": 1,
+      "mode": "agentic",
+      "base": "bb9436a4587e6d0cb009ef34c817312e69dbfe62",
+      "head": "edafe0097222546f4bf7faeebefbe6b43fc369ab",
+      "changed_lines": 2,
+      "run_id": "6bd804fcdeec4d4a894faab6de1483d8",
+      "status": "completed",
+      "issue": null,
+      "elapsed_ms": 8017.095458,
+      "usage": {
+        "input_tokens": 1728,
+        "output_tokens": 446,
+        "total_tokens": 2174
+      },
+      "tool_calls": 0,
+      "tool_errors": 0,
+      "findings": [
+        {
+          "location": {
+            "path": "display.py",
+            "side": "head",
+            "start_line": 2,
+            "end_line": 2
+          },
+          "severity": "P2",
+          "cited": false
+        }
+      ],
+      "rejected": [],
+      "unlocated": [],
+      "matched": [
+        "ready-status"
+      ],
+      "missed": [],
+      "false_positives": [],
+      "located_at_reference": 1,
+      "location_errors": [],
+      "severity_errors": []
+    },
+    {
+      "sample": "localized-status",
+      "repeat": 1,
+      "mode": "verified",
+      "base": "bb9436a4587e6d0cb009ef34c817312e69dbfe62",
+      "head": "edafe0097222546f4bf7faeebefbe6b43fc369ab",
+      "changed_lines": 2,
+      "run_id": "b5e3091969884249a2478e7f7b7aa777",
+      "status": "completed",
+      "issue": null,
+      "elapsed_ms": 27401.499625,
+      "usage": {
+        "input_tokens": 8021,
+        "output_tokens": 2002,
+        "total_tokens": 10023
+      },
+      "tool_calls": 5,
+      "tool_errors": 0,
+      "findings": [
+        {
+          "location": {
+            "path": "display.py",
+            "side": "head",
+            "start_line": 2,
+            "end_line": 2
+          },
+          "severity": "P2",
+          "cited": true
+        }
+      ],
+      "rejected": [],
+      "unlocated": [],
+      "matched": [
+        "ready-status"
+      ],
+      "missed": [],
+      "false_positives": [],
+      "located_at_reference": 1,
+      "location_errors": [],
+      "severity_errors": []
+    },
+    {
+      "sample": "localized-status",
+      "repeat": 1,
+      "mode": "optimized",
+      "base": "bb9436a4587e6d0cb009ef34c817312e69dbfe62",
+      "head": "edafe0097222546f4bf7faeebefbe6b43fc369ab",
+      "changed_lines": 2,
+      "run_id": "eb8c5f771aba4f569c2aa1817bfe0788",
+      "status": "partial",
+      "issue": "verification_incomplete",
+      "elapsed_ms": 15207.954667,
+      "usage": {
+        "input_tokens": 13585,
+        "output_tokens": 1019,
+        "total_tokens": 14604
+      },
+      "tool_calls": 5,
+      "tool_errors": 0,
+      "findings": [
+        {
+          "location": {
+            "path": "display.py",
+            "side": "head",
+            "start_line": 2,
+            "end_line": 2
+          },
+          "severity": "P1",
+          "cited": false
+        }
+      ],
+      "rejected": [],
+      "unlocated": [],
+      "matched": [],
+      "missed": [
+        "ready-status"
+      ],
+      "false_positives": [
+        {
+          "location": {
+            "path": "display.py",
+            "side": "head",
+            "start_line": 2,
+            "end_line": 2
+          },
+          "severity": "P1",
+          "cited": false
+        }
+      ],
+      "located_at_reference": 1,
+      "location_errors": [],
+      "severity_errors": [
+        {
+          "location": {
+            "path": "display.py",
+            "side": "head",
+            "start_line": 2,
+            "end_line": 2
+          },
+          "severity": "P1",
+          "cited": false
+        }
+      ]
+    },
+    {
+      "sample": "localized-status",
+      "repeat": 2,
+      "mode": "agentic",
+      "base": "bb9436a4587e6d0cb009ef34c817312e69dbfe62",
+      "head": "edafe0097222546f4bf7faeebefbe6b43fc369ab",
+      "changed_lines": 2,
+      "run_id": "987e8b874fe44a0983b376baf0a9066c",
+      "status": "completed",
+      "issue": null,
+      "elapsed_ms": 5775.94725,
+      "usage": {
+        "input_tokens": 6310,
+        "output_tokens": 386,
+        "total_tokens": 6696
+      },
+      "tool_calls": 4,
+      "tool_errors": 0,
+      "findings": [
+        {
+          "location": {
+            "path": "display.py",
+            "side": "head",
+            "start_line": 2,
+            "end_line": 2
+          },
+          "severity": "P1",
+          "cited": false
+        }
+      ],
+      "rejected": [],
+      "unlocated": [],
+      "matched": [],
+      "missed": [
+        "ready-status"
+      ],
+      "false_positives": [
+        {
+          "location": {
+            "path": "display.py",
+            "side": "head",
+            "start_line": 2,
+            "end_line": 2
+          },
+          "severity": "P1",
+          "cited": false
+        }
+      ],
+      "located_at_reference": 1,
+      "location_errors": [],
+      "severity_errors": [
+        {
+          "location": {
+            "path": "display.py",
+            "side": "head",
+            "start_line": 2,
+            "end_line": 2
+          },
+          "severity": "P1",
+          "cited": false
+        }
+      ]
+    },
+    {
+      "sample": "localized-status",
+      "repeat": 2,
+      "mode": "verified",
+      "base": "bb9436a4587e6d0cb009ef34c817312e69dbfe62",
+      "head": "edafe0097222546f4bf7faeebefbe6b43fc369ab",
+      "changed_lines": 2,
+      "run_id": "52e121c33111409f8d0c5ab039792633",
+      "status": "partial",
+      "issue": "verification_incomplete",
+      "elapsed_ms": 30016.407625,
+      "usage": {
+        "input_tokens": 1769,
+        "output_tokens": 1374,
+        "total_tokens": 3143
+      },
+      "tool_calls": 1,
+      "tool_errors": 0,
+      "findings": [
+        {
+          "location": {
+            "path": "display.py",
+            "side": "head",
+            "start_line": 2,
+            "end_line": 2
+          },
+          "severity": "P2",
+          "cited": false
+        }
+      ],
+      "rejected": [],
+      "unlocated": [],
+      "matched": [
+        "ready-status"
+      ],
+      "missed": [],
+      "false_positives": [],
+      "located_at_reference": 1,
+      "location_errors": [],
+      "severity_errors": []
+    },
+    {
+      "sample": "localized-status",
+      "repeat": 2,
+      "mode": "optimized",
+      "base": "bb9436a4587e6d0cb009ef34c817312e69dbfe62",
+      "head": "edafe0097222546f4bf7faeebefbe6b43fc369ab",
+      "changed_lines": 2,
+      "run_id": "c45f6052d73f48f192de63496e82fad7",
+      "status": "completed",
+      "issue": null,
+      "elapsed_ms": 12783.731959,
+      "usage": {
+        "input_tokens": 6751,
+        "output_tokens": 891,
+        "total_tokens": 7642
+      },
+      "tool_calls": 4,
+      "tool_errors": 0,
+      "findings": [
+        {
+          "location": {
+            "path": "display.py",
+            "side": "head",
+            "start_line": 2,
+            "end_line": 2
+          },
+          "severity": "P2",
+          "cited": true
+        }
+      ],
+      "rejected": [],
+      "unlocated": [],
+      "matched": [
+        "ready-status"
+      ],
+      "missed": [],
+      "false_positives": [],
+      "located_at_reference": 1,
+      "location_errors": [],
+      "severity_errors": []
+    },
+    {
+      "sample": "localized-status",
+      "repeat": 2,
+      "mode": "baseline",
+      "base": "bb9436a4587e6d0cb009ef34c817312e69dbfe62",
+      "head": "edafe0097222546f4bf7faeebefbe6b43fc369ab",
+      "changed_lines": 2,
+      "run_id": "7a45b608f3e4407fb52f453e4ec75122",
+      "status": "completed",
+      "issue": null,
+      "elapsed_ms": 6825.791541,
+      "usage": {
+        "input_tokens": 505,
+        "output_tokens": 534,
+        "total_tokens": 1039
+      },
+      "tool_calls": 0,
+      "tool_errors": 0,
+      "findings": [
+        {
+          "location": {
+            "path": "display.py",
+            "side": "head",
+            "start_line": 2,
+            "end_line": 2
+          },
+          "severity": "P2",
+          "cited": false
+        }
+      ],
+      "rejected": [],
+      "unlocated": [],
+      "matched": [
+        "ready-status"
+      ],
+      "missed": [],
+      "false_positives": [],
+      "located_at_reference": 1,
+      "location_errors": [],
+      "severity_errors": []
+    }
+  ]
+}

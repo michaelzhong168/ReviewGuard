@@ -146,6 +146,7 @@ async def run_review_graph(
     pause_before: tuple[WorkflowNode, ...] = (),
     verify_findings: bool = False,
     advanced_context: bool = False,
+    compact_verification_context: bool = False,
 ) -> WorkflowState:
     """开始审查，或在省略 request 时恢复同一授权范围内的运行。
 
@@ -153,6 +154,8 @@ async def run_review_graph(
     """
     if request is not None and advanced_context and not verify_findings:
         raise WorkflowError("高级上下文需要独立验证模式")
+    if request is not None and compact_verification_context and not verify_findings:
+        raise WorkflowError("紧凑验证上下文需要独立验证模式")
     validate_run_id(run_id)
     nodes = _Nodes(dependencies)
     graph = nodes.compile(checkpointer, list(pause_before))
@@ -174,6 +177,7 @@ async def run_review_graph(
                 budget=budget,
                 verify_findings=verify_findings,
                 advanced_context=advanced_context,
+                compact_verification_context=compact_verification_context,
             )
             result = await graph.ainvoke(
                 {"state": initial.model_dump_json()}, config, durability="sync"
@@ -745,7 +749,9 @@ class _Nodes:
                 )
                 continue
 
-            history = verification_history(candidate, evidence)
+            history = verification_history(
+                candidate, evidence, compact=state.compact_verification_context
+            )
             input_bytes = _message_bytes(history)
             context_bytes = state.context_bytes + sum(
                 exploration_json_bytes(message.model_dump(mode="json"))
@@ -783,7 +789,9 @@ class _Nodes:
         elif reason := self.limit(state):
             result = _skip(candidate, reason, evidence)
         else:
-            history = verification_history(candidate, evidence)
+            history = verification_history(
+                candidate, evidence, compact=state.compact_verification_context
+            )
             if state.context is not None:
                 manifest = state.context.model_copy(
                     update={

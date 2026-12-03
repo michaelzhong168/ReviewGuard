@@ -132,9 +132,13 @@ async def extract_evidence(
 
 
 def verification_history(
-    candidate: Candidate, evidence: tuple[VerificationEvidence, ...]
+    candidate: Candidate,
+    evidence: tuple[VerificationEvidence, ...],
+    *,
+    compact: bool = False,
 ) -> AgentHistory:
-    """构造仅包含独立策略、候选和已核对证据的模型输入。"""
+    """构造独立验证输入。紧凑模式保留证据 ID、位置和正文。"""
+    excluded = {"repository_id", "snapshot_id"} if compact else None
     return AgentHistory(
         schema_version="1.0",
         messages=(
@@ -144,9 +148,12 @@ def verification_history(
                 content=json.dumps(
                     {
                         "candidate": candidate.model_dump(mode="json"),
-                        "evidence": [item.model_dump(mode="json") for item in evidence],
+                        "evidence": [
+                            item.model_dump(mode="json", exclude=excluded)
+                            for item in evidence
+                        ],
                     },
-                    ensure_ascii=True,
+                    ensure_ascii=not compact,
                     separators=(",", ":"),
                 ),
             ),
