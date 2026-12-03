@@ -104,6 +104,31 @@ def render_markdown(report: ReviewReport) -> str:
                 f"- **说明** {_plain_text(finding.description)}",
             ]
         )
+    if report.context is not None:
+        context = report.context
+        lines.extend(
+            [
+                "",
+                "## 高级上下文",
+                "",
+                (
+                    f"- **初始审查正文** {context.reviewer_input_bytes}/{context.reviewer_limit} 字节"
+                    f" · 估计 {context.estimated_reviewer_tokens} Token"
+                ),
+                (
+                    f"- **验证正文累计** {context.verifier_input_bytes} 字节"
+                    f" · 单次上限 {context.verifier_limit} 字节"
+                ),
+                f"- **补充片段** 纳入 {len(context.selected)} · 裁剪 {len(context.omitted)}",
+            ]
+        )
+        for code in context.diagnostics:
+            lines.append(f"- {_plain_text(code)}")
+        for record in (*context.selected, *context.static_matches):
+            lines.append(
+                f"- {_plain_text(record.path)}:{record.start_line}–{record.end_line} ({record.side})"
+                f" · {_plain_text(', '.join(record.reasons))}"
+            )
     if report.verification is not None:
         verification = report.verification
         lines.extend(

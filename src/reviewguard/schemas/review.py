@@ -16,6 +16,8 @@ from pydantic import (
     model_validator,
 )
 
+from reviewguard.schemas.context import ContextManifest
+
 NonBlankText = Annotated[str, StringConstraints(pattern=r"\S")]
 CommitId = Annotated[str, StringConstraints(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")]
 
@@ -349,6 +351,10 @@ class ReviewReport(_ReviewContract):
     coverage: DiffCoverage | None = None
     exploration: ExplorationDetails | None = None
     verification: VerificationDetails | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    context: ContextManifest | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
 

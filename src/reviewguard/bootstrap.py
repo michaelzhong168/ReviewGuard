@@ -257,6 +257,7 @@ def run_workflow_review(
     is_cancelled: Callable[[], bool] | None = None,
     verify_findings: bool = False,
     max_verification_candidates: int = 4,
+    advanced_context: bool = False,
 ) -> ReviewReport:
     """在可选的本地 SQLite 检查点上运行或恢复审查。
 
@@ -294,6 +295,7 @@ def run_workflow_review(
                 model=model,
                 budget=budget,
                 verify_findings=verify_findings,
+                advanced_context=advanced_context,
             )
         assert state.report is not None
         return state.report
@@ -343,11 +345,63 @@ def _workflow_dependencies(
         for file in diff.files:
             # 包含行内容、跳过原因和位置，避免树相同但差异解释已改变。
             digest.update(repr(asdict(file)).encode("utf-8", errors="backslashreplace"))
+
+        async def advanced(limit: int, remaining: float, instruction_bytes: int):
+            from reviewguard.context.advanced import collect_advanced
+            from reviewguard.tools.registry import ToolExecutionError
+            from reviewguard.tools.snapshot_files import query_snapshot
+
+            assert diff.repository_root is not None
+            try:
+                prepared_input = await query_snapshot(
+                    diff.repository_root,
+                    lambda repo: collect_advanced(
+                        repo, diff, limit, scanner_seconds=min(4, remaining / 3)
+                    ),
+                    timeout_seconds=max(0.001, remaining),
+                )
+            except (GitError, ToolExecutionError):
+                raise ReviewStageError(
+                    "context_capture_failed", "无法采集固定版本的高级上下文"
+                ) from None
+            context = prepared_input.manifest
+            prompt_limit = context.reviewer_limit - instruction_bytes
+            supplemental_reserve = min(prompt_limit // 3, 8192)
+            try:
+                prepared = _prepare_review_prompt(
+                    prepared_input.diff, prompt_limit - supplemental_reserve
+                )
+            except ReviewStageError:
+                prepared = _prepare_review_prompt(prepared_input.diff, prompt_limit)
+            else:
+                if prepared.payload is None or any(
+                    not location.is_context
+                    for location in prepared.payload.omitted_locations
+                ):
+                    prepared = _prepare_review_prompt(prepared_input.diff, prompt_limit)
+            if prepared.payload is not None:
+                prompt, context = prepared_input.add_to_prompt(
+                    prepared.payload, prompt_limit
+                )
+                prepared = replace(prepared, payload=prompt)
+            registry = ToolRegistry(permissions=_REVIEW_TOOL_PERMISSIONS)
+            registry.register(snapshot_diff_tool(prepared_input.diff))
+            for tool in snapshot_file_tools(
+                prepared_input.diff,
+                diff.repository_root,
+                allowed_paths=frozenset(
+                    (side, file.path) for side, file in prepared_input.contents
+                ),
+            ):
+                registry.register(tool)
+            return prepared, registry, context
+
         return WorkflowInput(
             captured.snapshot,
             digest.hexdigest(),
             lambda limit: _prepare_review_prompt(diff, limit),
             lambda: build_review_tools(diff, permissions=_REVIEW_TOOL_PERMISSIONS),
+            advanced,
         )
 
     async def generate(
