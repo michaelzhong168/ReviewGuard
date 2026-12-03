@@ -59,6 +59,8 @@ from reviewguard.tools.git import (
     GitTimeoutError,
 )
 from reviewguard.tools.git_diff import DiffSkipReason, GitDiff, LocalSnapshot
+from reviewguard.tools.registry import ToolRegistry
+from reviewguard.tools.snapshot_diff import snapshot_diff_tool
 
 
 @dataclass(frozen=True)
@@ -79,6 +81,13 @@ def build_review_resources(
     """为需要 Git 和模型的审查入口装配资源。"""
     config = load_config(overrides=overrides)
     return ReviewResources(repository=GitRepository(directory), model_config=config)
+
+
+def build_review_tools(diff: GitDiff, *, permissions: frozenset[str]) -> ToolRegistry:
+    """用受信调用方提供的权限和固定差异装配本次审查的工具。"""
+    registry = ToolRegistry(permissions=permissions)
+    registry.register(snapshot_diff_tool(diff))
+    return registry
 
 
 def run_review(
