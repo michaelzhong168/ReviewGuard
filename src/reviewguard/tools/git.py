@@ -166,7 +166,53 @@ class GitRepository:
 
     def capture_unstaged(self) -> GitDiff:
         """比较 index 与已跟踪工作区内容，排除尚未纳入 index 的文件。"""
-        return self._capture_local(None)
+        head = self._optional_head()
+        result = self._capture_local(None)
+        if self._optional_head() != head:
+            raise GitSnapshotChangedError("Git HEAD 已变化，请重新采集")
+        return replace(result, worktree_history_head=head)
+
+    def _optional_head(self) -> CommitSnapshot | None:
+        try:
+            return CommitSnapshot(kind="commit", commit_id=self.commit())
+        except GitReferenceError:
+            return None
+
+    def snapshot_history(
+        self,
+        head: CommitSnapshot,
+        *,
+        base: CommitSnapshot | None,
+        path: str | None,
+        limit: int,
+    ) -> tuple[tuple[str, str], ...]:
+        """返回固定提交范围内的提交 ID 和标题，可用字面路径缩小范围。"""
+        revision = (
+            head.commit_id if base is None else f"{base.commit_id}..{head.commit_id}"
+        )
+        output = self._run(
+            self.root,
+            "--no-replace-objects",
+            "--literal-pathspecs",
+            "log",
+            "--no-show-signature",
+            "--no-notes",
+            "--no-decorate",
+            "--no-color",
+            "--encoding=UTF-8",
+            "--topo-order",
+            "--format=%H%x00%s",
+            "-z",
+            f"--max-count={limit}",
+            revision,
+            "--",
+            *((path,) if path is not None else ()),
+        )
+        fields = output.split(b"\0")[:-1]
+        return tuple(
+            (commit.decode("ascii"), subject.decode("utf-8", errors="replace"))
+            for commit, subject in zip(fields[::2], fields[1::2], strict=True)
+        )
 
     def snapshot_files(
         self, snapshot: CommitSnapshot | LocalSnapshot

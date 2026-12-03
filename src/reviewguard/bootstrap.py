@@ -62,6 +62,7 @@ from reviewguard.tools.git_diff import DiffSkipReason, GitDiff, LocalSnapshot
 from reviewguard.tools.registry import ToolRegistry
 from reviewguard.tools.snapshot_diff import snapshot_diff_tool
 from reviewguard.tools.snapshot_files import snapshot_file_tools
+from reviewguard.tools.snapshot_search import snapshot_search_tools
 
 
 @dataclass(frozen=True)
@@ -89,7 +90,10 @@ def build_review_tools(diff: GitDiff, *, permissions: frozenset[str]) -> ToolReg
     registry = ToolRegistry(permissions=permissions)
     registry.register(snapshot_diff_tool(diff))
     if diff.repository_root is not None:
-        for tool in snapshot_file_tools(diff, diff.repository_root):
+        for tool in (
+            *snapshot_file_tools(diff, diff.repository_root),
+            *snapshot_search_tools(diff, diff.repository_root),
+        ):
             registry.register(tool)
     return registry
 

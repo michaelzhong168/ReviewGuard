@@ -21,6 +21,7 @@ class ToolErrorCode(StrEnum):
     FILE_NOT_FOUND = "file_not_found"
     UNSUPPORTED_FILE = "unsupported_file"
     LINE_RANGE_OUT_OF_BOUNDS = "line_range_out_of_bounds"
+    DEPENDENCY_UNAVAILABLE = "dependency_unavailable"
     OUTPUT_LIMIT = "output_limit"
     TIMEOUT = "timeout"
     EXECUTION_FAILED = "execution_failed"

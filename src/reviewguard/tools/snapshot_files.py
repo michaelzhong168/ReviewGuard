@@ -15,7 +15,12 @@ from pydantic import Field, field_validator, model_validator
 from reviewguard.schemas.review import CommitSnapshot
 from reviewguard.schemas.tool import ToolArguments, ToolErrorCode
 from reviewguard.tools.git import GitOutputLimitError, GitRepository, GitTimeoutError
-from reviewguard.tools.git_diff import DiffSkipReason, GitDiff, LocalSnapshot
+from reviewguard.tools.git_diff import (
+    DiffSkipReason,
+    GitDiff,
+    GitFileVersion,
+    LocalSnapshot,
+)
 from reviewguard.tools.registry import ReadOnlyTool, ToolExecutionError
 from reviewguard.tools.snapshot_diff import snapshot_source
 
@@ -44,7 +49,7 @@ class ReadFileArguments(ListFilesArguments):
     @classmethod
     def validate_path(cls, path: str) -> str:
         """接受规范的 UTF-8 Git 相对路径。"""
-        if not _readable_path(path):
+        if not is_snapshot_path(path):
             raise ValueError("路径必须是规范的 UTF-8 Git 仓库相对路径")
         return path
 
@@ -60,40 +65,24 @@ def snapshot_file_tools(
     diff: GitDiff, root: Path
 ) -> tuple[ReadOnlyTool[ListFilesArguments], ReadOnlyTool[ReadFileArguments]]:
     """为已捕获版本提供清单与文本行，输出采用有界 JSON Lines。"""
-    filtered_head = {
-        file.head.path
-        for file in diff.files
-        if file.head is not None and file.skip_reason is DiffSkipReason.FILTER
-    }
-
-    def list_entries(
-        repository: GitRepository, snapshot: _Snapshot, side: str
-    ) -> tuple[str, ...]:
-        excluded = filtered_head if side == "head" else set()
-        return tuple(
-            file.path
-            for file in repository.snapshot_files(snapshot)
-            if file.mode in _REGULAR_MODES
-            and file.path not in excluded
-            and _readable_path(file.path)
-        )
 
     async def list_files(args: ListFilesArguments) -> AsyncGenerator[str, None]:
         snapshot = diff.base if args.side == "base" else diff.head
-        paths = await _query(root, lambda repo: list_entries(repo, snapshot, args.side))
+        files = await query_snapshot(
+            root, lambda repo: snapshot_entries(repo, diff, args.side)
+        )
         yield _record(side=args.side, snapshot=snapshot_source(snapshot))
-        for path in paths:
-            yield _record(path=path)
+        for file in files:
+            yield _record(path=file.path)
 
     def read_text(
         repository: GitRepository, snapshot: _Snapshot, args: ReadFileArguments
     ) -> str:
+        allowed = readable_entry(diff, args.side)
         for file in repository.snapshot_files(snapshot):
             if file.path != args.path:
                 continue
-            if file.mode not in _REGULAR_MODES or (
-                args.side == "head" and file.path in filtered_head
-            ):
+            if not allowed(file):
                 raise ToolExecutionError(ToolErrorCode.UNSUPPORTED_FILE)
             data = repository.snapshot_blob(snapshot, file)
             if b"\0" in data:
@@ -106,7 +95,7 @@ def snapshot_file_tools(
 
     async def read_file(args: ReadFileArguments) -> AsyncGenerator[str, None]:
         snapshot = diff.base if args.side == "base" else diff.head
-        text = await _query(root, lambda repo: read_text(repo, snapshot, args))
+        text = await query_snapshot(root, lambda repo: read_text(repo, snapshot, args))
         line_count = text.count("\n") + bool(text and not text.endswith("\n"))
         end_line = line_count if args.end_line is None else args.end_line
         empty = not line_count and args.start_line == 1 and args.end_line is None
@@ -147,9 +136,47 @@ def snapshot_file_tools(
     )
 
 
-async def _query[T](root: Path, query: Callable[[GitRepository], T]) -> T:
+def readable_entry(
+    diff: GitDiff, side: Literal["base", "head"]
+) -> Callable[[GitFileVersion], bool]:
+    """应用固定快照的路径、Git 文件类型和过滤器限制。"""
+    excluded = {
+        file.head.path
+        for file in diff.files
+        if side == "head"
+        and file.head is not None
+        and file.skip_reason is DiffSkipReason.FILTER
+    }
+
+    def allowed(file: GitFileVersion) -> bool:
+        return (
+            file.mode in _REGULAR_MODES
+            and file.path not in excluded
+            and is_snapshot_path(file.path)
+        )
+
+    return allowed
+
+
+def snapshot_entries(
+    repository: GitRepository, diff: GitDiff, side: Literal["base", "head"]
+) -> tuple[GitFileVersion, ...]:
+    """返回指定侧允许读取的文件条目，正文须单独校验。"""
+    snapshot = diff.base if side == "base" else diff.head
+    allowed = readable_entry(diff, side)
+    return tuple(file for file in repository.snapshot_files(snapshot) if allowed(file))
+
+
+async def query_snapshot[T](
+    root: Path,
+    query: Callable[[GitRepository], T],
+    *,
+    timeout_seconds: float = _TIMEOUT_SECONDS,
+) -> T:
+    """在固定仓库执行有总时限的 Git 查询，映射快照工具错误。"""
+
     def run() -> T:
-        repository = GitRepository(root, total_timeout_seconds=_TIMEOUT_SECONDS)
+        repository = GitRepository(root, total_timeout_seconds=timeout_seconds)
         if repository.root != root:
             raise ToolExecutionError(ToolErrorCode.EXECUTION_FAILED)
         return query(repository)
@@ -162,7 +189,8 @@ async def _query[T](root: Path, query: Callable[[GitRepository], T]) -> T:
         raise ToolExecutionError(ToolErrorCode.TIMEOUT) from None
 
 
-def _readable_path(path: str) -> bool:
+def is_snapshot_path(path: str) -> bool:
+    """判断路径是否为允许读取的规范 UTF-8 Git 相对路径。"""
     try:
         encoded = path.encode("utf-8")
     except UnicodeEncodeError:

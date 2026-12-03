@@ -31,7 +31,7 @@ reviewguard --base main --head HEAD --format json
 
 ## 开发与检查
 
-使用 Python 3.12、uv 和 Git。在 macOS 或 Linux 上执行：
+使用 Python 3.12、uv、Git 和 Ripgrep。在 macOS 或 Linux 上执行：
 
 ```sh
 uv sync --locked
@@ -46,3 +46,15 @@ uv build
 Phase 00 工程底座提供配置、Git 和百炼适配器的装配入口 `reviewguard.bootstrap.build_review_resources`。该包可以在无真实凭据的环境导入并运行离线测试。模型调用前，从本地环境提供百炼配置。代码分层和工程约定见 [AGENTS.md](AGENTS.md)。
 
 `reviewguard.bootstrap.run_review` 是单次审查的 Python 入口。传入仓库路径、`ReviewRequest` 和百炼模型名，即可审查暂存变更或显式 base/head，取得可序列化的 `ReviewReport`。有可审查内容时，通过 `uv run --env-file .env` 提供模型配置。空 Diff 可直接返回，模型失败通过报告的阶段和原因码定位。
+
+## 固定快照查询工具
+
+应用可用 `reviewguard.bootstrap.build_review_tools` 将已采集的 Git 差异装配成只读工具。搜索工具运行 PATH 上的 Ripgrep（`rg`），历史查询使用 Git。
+
+| 工具 | 调用权限 | 参数与结果 |
+| --- | --- | --- |
+| `search_code` | `repository:search` | `side` 为 `base` 或 `head`，`query` 为区分大小写的单行字面文本。返回路径、1 起算的行号与匹配行。 |
+| `find_symbol` | `repository:search` | `side` 和 `symbol`。按区分大小写的完整标识符查找，返回匹配行。 |
+| `get_git_history` | `repository:read_history` | 提交审查查询固定的 `base..head`，本地变更查询采集时的 HEAD 历史。返回提交 ID 和标题。 |
+
+三项工具均可传仓库相对 `path`（文件或目录）和 `limit`（默认 20，上限 100）。JSON Lines 首行记录来源及 `has_more`，后续逐条返回结果。每次调用上限为 5 秒和 32 KiB 输出。达到输出字节上限时，`ToolResult.truncated` 为真，末行可能被裁剪。搜索读取固定快照的 UTF-8 文本，按路径与行号输出。输入超出 4096 个文件或 8 MiB 时返回 `output_limit`，可缩小路径范围。缺少 `rg` 时返回 `dependency_unavailable`。

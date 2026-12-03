@@ -88,6 +88,7 @@ class GitDiff:
     head: CommitSnapshot | LocalSnapshot
     files: tuple[FileDiff, ...]
     repository_root: Path | None = None
+    worktree_history_head: CommitSnapshot | None = None
 
 
 _HUNK_HEADER = re.compile(rb"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
