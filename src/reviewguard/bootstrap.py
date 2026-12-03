@@ -37,7 +37,7 @@ from reviewguard.models.bailian import (
     generate_text,
 )
 from reviewguard.review.agent_review import AGENT_INSTRUCTIONS, explore_review
-from reviewguard.review.findings import normalize_findings
+from reviewguard.review.findings import NormalizedFindings, normalize_findings
 from reviewguard.review.output import ReviewOutputError, parse_findings
 from reviewguard.review.single import (
     CapturedDiff,
@@ -147,7 +147,7 @@ def run_review(
         return _capture_review_diff(directory, request, remaining)
 
     mode = ReviewMode(mode)
-    if mode == ReviewMode.WORKFLOW:
+    if mode in {ReviewMode.WORKFLOW, ReviewMode.VERIFIED}:
         return run_workflow_review(
             directory,
             request,
@@ -157,6 +157,7 @@ def run_review(
             max_input_bytes=max_input_bytes,
             max_output_tokens=max_output_tokens,
             is_cancelled=is_cancelled,
+            verify_findings=mode == ReviewMode.VERIFIED,
         )
     prompt_limit = max_input_bytes
     if mode == ReviewMode.AGENT:
@@ -254,6 +255,8 @@ def run_workflow_review(
     max_input_bytes: int = 32 * 1024,
     max_output_tokens: int = 2048,
     is_cancelled: Callable[[], bool] | None = None,
+    verify_findings: bool = False,
+    max_verification_candidates: int = 4,
 ) -> ReviewReport:
     """在可选的本地 SQLite 检查点上运行或恢复审查。
 
@@ -272,6 +275,7 @@ def run_workflow_review(
     dependencies = _workflow_dependencies(directory, overrides, is_cancelled)
     budget = WorkflowBudget(
         expires_at=time() + timeout_seconds,
+        max_verification_candidates=max_verification_candidates,
         max_input_bytes=max_input_bytes,
         max_output_tokens=max_output_tokens,
     )
@@ -289,6 +293,7 @@ def run_workflow_review(
                 repository_scope=scope,
                 model=model,
                 budget=budget,
+                verify_findings=verify_findings,
             )
         assert state.report is not None
         return state.report
@@ -372,6 +377,7 @@ def _workflow_dependencies(
         _parse_review_findings,
         _locate_review_findings,
         is_cancelled,
+        _normalize_review_findings,
     )
 
 
@@ -556,6 +562,15 @@ def _locate_review_findings(
     if not findings:
         return [], False
 
+    normalized = _normalize_review_findings(findings, snapshot, prompt)
+    return [entry.finding for entry in normalized.located], bool(
+        normalized.unlocated_indices
+    )
+
+
+def _normalize_review_findings(
+    findings: list[Finding], snapshot: ReviewSnapshot, prompt: ReviewPrompt
+) -> NormalizedFindings:
     diff_locations = []
     changed_locations = []
     for location in prompt.included_locations:
@@ -575,14 +590,11 @@ def _locate_review_findings(
             if not location.is_context:
                 changed_locations.append(mapped)
 
-    normalized = normalize_findings(
+    return normalize_findings(
         findings,
         snapshot=snapshot,
         diff_locations=diff_locations,
         changed_locations=changed_locations,
-    )
-    return [entry.finding for entry in normalized.located], bool(
-        normalized.unlocated_indices
     )
 
 

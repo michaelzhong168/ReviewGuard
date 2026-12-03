@@ -104,4 +104,32 @@ def render_markdown(report: ReviewReport) -> str:
                 f"- **说明** {_plain_text(finding.description)}",
             ]
         )
+    if report.verification is not None:
+        verification = report.verification
+        lines.extend(
+            [
+                "",
+                "## 独立验证",
+                "",
+                f"- **模型调用预算** {verification.model_calls}/{verification.max_candidates}",
+            ]
+        )
+        for result in verification.results:
+            candidate = result.candidate
+            decision = result.verdict or result.status
+            lines.extend(
+                [
+                    "",
+                    f"### {_plain_text(candidate.candidate_id)} · {_plain_text(candidate.finding.title)}",
+                    f"- **判定** `{decision.value}`",
+                    f"- **理由** {_plain_text(result.reason)}",
+                ]
+            )
+            for evidence in result.evidence:
+                location = evidence.location
+                lines.append(
+                    f"- **证据** {_plain_text(evidence.evidence_id)} · "
+                    f"{_plain_text(location.path)}:{location.start_line}–{location.end_line} "
+                    f"({location.side.value}, {_plain_text(evidence.snapshot_id)})"
+                )
     return "\n".join(lines) + "\n"

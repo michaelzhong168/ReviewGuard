@@ -99,3 +99,21 @@ reviewguard --checkpoint "$HOME/reviewguard.sqlite" --resume <运行ID> --format
 ```sh
 uv run --locked pytest -q -W error tests/phase-03
 ```
+
+## 独立验证候选
+
+`verified` 在 LangGraph 审查定位后，按严重度依次核查候选。每个候选包含触发条件和影响。验证节点读取同一 Git 快照的候选行，核对侧别、版本、行号和原文，再向百炼发送新请求。Verifier 只接收当前候选和核对过的证据，使用同一模型。JSON 的 `verification.results` 保存原候选、证据、判定和原因，Markdown 展示判定与证据位置。
+
+```sh
+reviewguard --base HEAD^ --head HEAD --mode verified --format json
+reviewguard --staged --mode verified --checkpoint "$HOME/reviewguard.sqlite" --format markdown
+reviewguard --checkpoint "$HOME/reviewguard.sqlite" --resume <运行ID> --format json
+```
+
+Reviewer 与 Verifier 共用默认 30 秒、6 次模型调用、8 次工具调用和 128 KiB 上下文额度。验证最多预留 4 个候选，Python 调用方可通过 `run_workflow_review(..., verify_findings=True, max_verification_candidates=...)` 指定上限。失败或跳过使审查标为部分完成，已完成的判定继续保留。已保存的验证结果在恢复时复用，结果未知的模型调用记录为失败。结构化报告包含快照证据原文，按仓库代码处理。
+
+`build_comment_preview(report, enabled=True)` 可生成已证实且具有固定提交行号的 GitHub 评论预览。预览沿用报告内的候选 ID。离线验收使用真实 Git、SQLite、LangGraph 和替换网络传输的 SDK。
+
+```sh
+uv run --locked pytest -q -W error tests/phase-04
+```

@@ -64,6 +64,7 @@ class ReviewPrompt:
     input_bytes: int
     included_locations: tuple[DiffLineLocation, ...]
     omitted_locations: tuple[DiffLineLocation, ...]
+    included_lines: tuple[DiffLine, ...] = field(default=(), repr=False, compare=False)
 
     @property
     def omission_reason(self) -> Literal["input_budget"] | None:
@@ -121,4 +122,5 @@ def build_review_prompt(
         input_bytes=input_bytes,
         included_locations=tuple(included_locations),
         omitted_locations=tuple(omitted_locations),
+        included_lines=tuple(lines[index] for index in sorted(included)),
     )
