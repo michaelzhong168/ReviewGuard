@@ -14,6 +14,14 @@ from reviewguard.schemas.model import ToolCall, ToolDefinition
 from reviewguard.schemas.tool import ToolArguments, ToolErrorCode, ToolResult
 
 
+class ToolExecutionError(RuntimeError):
+    """处理器可向模型公开的稳定错误。"""
+
+    def __init__(self, code: ToolErrorCode) -> None:
+        super().__init__(code)
+        self.code = code
+
+
 @dataclass(frozen=True)
 class ReadOnlyTool[Arguments: ToolArguments]:
     """应用注册的工具。处理器异步产出文本并响应取消。
@@ -85,6 +93,8 @@ class ToolRegistry:
                 content, truncated = await _collect_output(
                     tool.handler(arguments), tool.max_output_bytes
                 )
+        except ToolExecutionError as error:
+            return ToolResult(call.id, call.name, error=error.code)
         except Exception:  # noqa: BLE001 - 工具异常在模型边界归为稳定错误。
             error = (
                 ToolErrorCode.TIMEOUT

@@ -61,6 +61,7 @@ from reviewguard.tools.git import (
 from reviewguard.tools.git_diff import DiffSkipReason, GitDiff, LocalSnapshot
 from reviewguard.tools.registry import ToolRegistry
 from reviewguard.tools.snapshot_diff import snapshot_diff_tool
+from reviewguard.tools.snapshot_files import snapshot_file_tools
 
 
 @dataclass(frozen=True)
@@ -87,6 +88,9 @@ def build_review_tools(diff: GitDiff, *, permissions: frozenset[str]) -> ToolReg
     """用受信调用方提供的权限和固定差异装配本次审查的工具。"""
     registry = ToolRegistry(permissions=permissions)
     registry.register(snapshot_diff_tool(diff))
+    if diff.repository_root is not None:
+        for tool in snapshot_file_tools(diff, diff.repository_root):
+            registry.register(tool)
     return registry
 
 

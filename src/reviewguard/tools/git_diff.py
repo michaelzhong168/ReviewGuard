@@ -5,6 +5,7 @@ import re
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, replace
 from enum import StrEnum
+from pathlib import Path
 
 from reviewguard.schemas.review import CommitSnapshot
 
@@ -86,6 +87,7 @@ class GitDiff:
     base: CommitSnapshot | LocalSnapshot
     head: CommitSnapshot | LocalSnapshot
     files: tuple[FileDiff, ...]
+    repository_root: Path | None = None
 
 
 _HUNK_HEADER = re.compile(rb"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
