@@ -29,6 +29,38 @@ class ContextSource(_ContextModel):
     reasons: tuple[str, ...]
 
 
+class ExtensionSource(_ContextModel):
+    """外部指导或资料的引用和实际纳入量。"""
+
+    kind: Literal["skill", "rag"]
+    name: str
+    source: str
+    version: str
+    digest: str
+    start_line: PositiveInt
+    end_line: PositiveInt
+    prompt_bytes: NonNegativeInt = 0
+    truncated: bool = False
+
+
+class ExternalTool(_ContextModel):
+    """本次运行可用的外部工具及其批准版本。"""
+
+    name: str
+    source: str
+    version: str
+
+
+class ExternalCall(_ContextModel):
+    """工具调用结果的元数据。"""
+
+    name: str
+    call_id: str
+    status: str
+    output_bytes: NonNegativeInt
+    truncated: bool
+
+
 class ContextManifest(_ContextModel):
     """上下文来源、阶段额度和降级记录，不含正文。"""
 
@@ -43,3 +75,6 @@ class ContextManifest(_ContextModel):
     reviewer_input_bytes: NonNegativeInt = 0
     verifier_input_bytes: NonNegativeInt = 0
     estimated_reviewer_tokens: NonNegativeInt = 0
+    external_sources: tuple[ExtensionSource, ...] = ()
+    external_tools: tuple[ExternalTool, ...] = ()
+    external_calls: tuple[ExternalCall, ...] = ()

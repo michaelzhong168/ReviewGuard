@@ -3,7 +3,7 @@
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from time import monotonic, time
 from typing import Literal, TypedDict
 
@@ -35,7 +35,7 @@ from reviewguard.schemas.agent import (
     InstructionMessage,
     ToolResultMessage,
 )
-from reviewguard.schemas.context import ContextManifest
+from reviewguard.schemas.context import ContextManifest, ExternalCall
 from reviewguard.schemas.model import ModelTurn, TokenUsage, ToolCall, ToolDefinition
 from reviewguard.schemas.review import (
     Candidate,
@@ -94,6 +94,14 @@ class WorkflowInput:
         ]
         | None
     ) = None
+    extend: (
+        Callable[
+            [ReviewPrompt, AgentTools, ContextManifest, int, float],
+            Awaitable[tuple[ReviewPrompt, ContextManifest]],
+        ]
+        | None
+    ) = None
+    extension_instructions: str = ""
 
 
 @dataclass(frozen=True)
@@ -240,6 +248,7 @@ class _Nodes:
         self.deps = dependencies
         self.prompt: ReviewPrompt | None = None
         self.context: ContextManifest | None = None
+        self.extension_instructions = ""
         self.registry: AgentTools | None = None
         self.unknown_model_attempt = False
         self.wall_start = time()
@@ -344,7 +353,10 @@ class _Nodes:
                 raise WorkflowError("原仓库快照已失效，请新建审查")
             saved_instructions = state.history.messages[:2]
             if saved_instructions != self._instructions(
-                self.prompt, state.verify_findings, state.advanced_context
+                self.prompt,
+                state.verify_findings,
+                state.advanced_context,
+                self.extension_instructions,
             ):
                 raise WorkflowError("原审查提示版本不兼容，请新建审查")
         except ReviewStageError:
@@ -353,41 +365,55 @@ class _Nodes:
     async def _load_inputs(
         self, captured: WorkflowInput, state: WorkflowState
     ) -> PreparedPrompt[ReviewPrompt]:
-        instructions = AGENT_INSTRUCTIONS
+        self.extension_instructions = captured.extension_instructions
+        instructions = AGENT_INSTRUCTIONS + self.extension_instructions
         if state.verify_findings:
             instructions += CANDIDATE_INSTRUCTIONS
         if state.advanced_context:
             if captured.advanced is None:
                 raise WorkflowError("当前入口无法装配高级上下文")
             instructions += _ADVANCED_INSTRUCTIONS
+        size = len(instructions.encode())
+        if state.advanced_context:
             prepared, self.registry, self.context = await captured.advanced(
-                state.budget.max_input_bytes,
-                self.remaining(state.budget),
-                len(instructions.encode()),
+                state.budget.max_input_bytes, self.remaining(state.budget), size
             )
-            if prepared.payload is not None:
-                size = len(instructions.encode())
-                limit = self.context.reviewer_limit
-                if prepared.payload.input_bytes + size > limit:
-                    raise ReviewStageError(
-                        "input_budget_exhausted", "高级上下文的 Reviewer 预算不足"
-                    )
-                actual = prepared.payload.input_bytes + size
-                self.context = self.context.model_copy(
-                    update={
-                        "reviewer_input_bytes": actual,
-                        "estimated_reviewer_tokens": (actual + 3) // 4,
-                    }
-                )
-            self.prompt = prepared.payload
-            return prepared
-        prepared = captured.prepare(
-            state.budget.max_input_bytes - len(instructions.encode())
-        )
+        else:
+            prepared = captured.prepare(state.budget.max_input_bytes - size)
+            self.registry = (
+                captured.tools()
+                if prepared.payload is not None and captured.tools
+                else None
+            )
         self.prompt = prepared.payload
-        self.registry = (
-            captured.tools() if self.prompt is not None and captured.tools else None
-        )
+        if self.prompt is None:
+            return prepared
+        if captured.extend is not None:
+            assert self.registry is not None
+            context = self.context or ContextManifest(
+                reviewer_limit=state.budget.max_input_bytes,
+                verifier_limit=state.budget.max_input_bytes,
+            )
+            self.prompt, self.context = await captured.extend(
+                self.prompt,
+                self.registry,
+                context,
+                context.reviewer_limit - size,
+                self.remaining(state.budget),
+            )
+            prepared = replace(prepared, payload=self.prompt)
+        if self.context is not None:
+            actual = self.prompt.input_bytes + size
+            if actual > self.context.reviewer_limit:
+                raise ReviewStageError(
+                    "input_budget_exhausted", "Reviewer 的上下文预算不足"
+                )
+            self.context = self.context.model_copy(
+                update={
+                    "reviewer_input_bytes": actual,
+                    "estimated_reviewer_tokens": (actual + 3) // 4,
+                }
+            )
         return prepared
 
     @staticmethod
@@ -395,6 +421,7 @@ class _Nodes:
         prompt: ReviewPrompt,
         verify_findings: bool,
         advanced_context: bool = False,
+        extension_instructions: str = "",
     ) -> tuple[InstructionMessage, InstructionMessage]:
         return (
             InstructionMessage(
@@ -402,7 +429,8 @@ class _Nodes:
                 content=prompt.system_message
                 + AGENT_INSTRUCTIONS
                 + (CANDIDATE_INSTRUCTIONS if verify_findings else "")
-                + (_ADVANCED_INSTRUCTIONS if advanced_context else ""),
+                + (_ADVANCED_INSTRUCTIONS if advanced_context else "")
+                + extension_instructions,
             ),
             InstructionMessage(role="user", content=prompt.user_message),
         )
@@ -451,7 +479,10 @@ class _Nodes:
         state = _append(
             state,
             *self._instructions(
-                prepared.payload, state.verify_findings, state.advanced_context
+                prepared.payload,
+                state.verify_findings,
+                state.advanced_context,
+                self.extension_instructions,
             ),
         )
         return state.model_copy(
@@ -571,6 +602,22 @@ class _Nodes:
             async with asyncio.timeout(self.remaining(state.budget)):
                 result = await self.registry.dispatch(calls[0])
             state = _append(state, ToolResultMessage(result=result))
+            if state.context is not None and any(
+                tool.name == result.name for tool in state.context.external_tools
+            ):
+                audit = ExternalCall(
+                    name=result.name,
+                    call_id=result.call_id,
+                    status=result.error.value if result.error is not None else "ok",
+                    output_bytes=len((result.content or "").encode()),
+                    truncated=result.truncated,
+                )
+                context = state.context.model_copy(
+                    update={
+                        "external_calls": (*state.context.external_calls, audit),
+                    }
+                )
+                state = state.model_copy(update={"context": context})
         except TimeoutError:
             return _stop(state, "timeout")
         except ReviewStageError as error:

@@ -129,6 +129,33 @@ def render_markdown(report: ReviewReport) -> str:
                 f"- {_plain_text(record.path)}:{record.start_line}–{record.end_line} ({record.side})"
                 f" · {_plain_text(', '.join(record.reasons))}"
             )
+        if context.external_sources or context.external_tools:
+            lines.extend(["", "### 外部审查资料", ""])
+        for source in context.external_sources:
+            state = (
+                "未纳入"
+                if not source.prompt_bytes
+                else "已裁剪"
+                if source.truncated
+                else "已纳入"
+            )
+            lines.append(
+                f"- {_plain_text(source.kind)} {_plain_text(source.source)}"
+                f" · {_plain_text(source.version)} · 第 {source.start_line}–{source.end_line} 行"
+                f" · {state}，{source.prompt_bytes} 字节"
+            )
+        for tool in context.external_tools:
+            lines.append(
+                f"- {_plain_text(tool.name)} · {_plain_text(tool.source)}"
+                f" · {_plain_text(tool.version)}"
+            )
+            for call in context.external_calls:
+                if call.name == tool.name:
+                    state = " · 已裁剪" if call.truncated else ""
+                    lines.append(
+                        f"  - {_plain_text(call.call_id)} · {_plain_text(call.status)}"
+                        f" · {call.output_bytes} 字节{state}"
+                    )
     if report.verification is not None:
         verification = report.verification
         lines.extend(

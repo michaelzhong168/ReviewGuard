@@ -12,6 +12,12 @@ from time import monotonic, time
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
+from reviewguard.agents.agent_loop import AgentTools
+from reviewguard.config.extensions import (
+    ExtensionConfigError,
+    Extensions,
+    load_extensions,
+)
 from reviewguard.config.settings import ConfigError, ReviewConfig, load_config
 from reviewguard.context.review import (
     DiffLine,
@@ -258,6 +264,7 @@ def run_workflow_review(
     verify_findings: bool = False,
     max_verification_candidates: int = 4,
     advanced_context: bool = False,
+    extensions_path: Path | None = None,
 ) -> ReviewReport:
     """在可选的本地 SQLite 检查点上运行或恢复审查。
 
@@ -273,7 +280,29 @@ def run_workflow_review(
         raise ValueError("模型名必须为非空字符串")
     if not isfinite(timeout_seconds) or timeout_seconds <= 0:
         raise ValueError("审查超时必须为有限正数")
-    dependencies = _workflow_dependencies(directory, overrides, is_cancelled)
+    extensions = None
+    if extensions_path is not None:
+        if request is None or not verify_findings:
+            raise ExtensionConfigError("扩展清单用于新建 verified 审查")
+        try:
+            repository = GitRepository(directory, total_timeout_seconds=timeout_seconds)
+            root = repository.root.resolve()
+            manifest = extensions_path.resolve()
+        except (GitError, OSError, RuntimeError):
+            raise ExtensionConfigError("无法确认扩展清单的仓库授权范围") from None
+        if manifest.is_relative_to(root):
+            raise ExtensionConfigError("管理员扩展清单必须位于被审查仓库之外")
+        extensions = load_extensions(manifest)
+        if (
+            not Path(extensions.repository).is_absolute()
+            or Path(extensions.repository) != root
+        ):
+            raise ExtensionConfigError("扩展清单未授权当前仓库的绝对根路径")
+        if extensions.enabled and checkpoint_path is not None:
+            raise ExtensionConfigError("启用扩展的审查使用内存工作流")
+    dependencies = _workflow_dependencies(
+        directory, overrides, is_cancelled, extensions=extensions
+    )
     budget = WorkflowBudget(
         expires_at=time() + timeout_seconds,
         max_verification_candidates=max_verification_candidates,
@@ -315,8 +344,22 @@ def _workflow_dependencies(
     directory: Path,
     overrides: Mapping[str, str] | None,
     is_cancelled: Callable[[], bool] | None = None,
+    *,
+    extensions: Extensions | None = None,
 ) -> "WorkflowDependencies":
+    from reviewguard.context.extensions import EXTENSION_INSTRUCTIONS, enrich
+    from reviewguard.integrations.mcp.readonly import (
+        MCP_PERMISSION,
+        discover,
+        readonly_tool,
+    )
+    from reviewguard.schemas.context import ContextManifest, ExternalTool
     from reviewguard.workflows.review import WorkflowDependencies, WorkflowInput
+
+    use_extensions = extensions is not None and extensions.enabled
+    permissions = _REVIEW_TOOL_PERMISSIONS
+    if extensions is not None and extensions.enable_mcp:
+        permissions |= frozenset({MCP_PERMISSION})
 
     async def capture(
         request: ReviewRequest, fixed: ReviewSnapshot | None, remaining: float
@@ -341,6 +384,13 @@ def _workflow_dependencies(
                 digest.hexdigest(),
                 lambda _: PreparedPrompt(None),
                 None,
+            )
+        if use_extensions and (
+            diff.repository_root is None
+            or diff.repository_root.resolve() != Path(extensions.repository)
+        ):
+            raise ReviewStageError(
+                "extension_scope_changed", "扩展清单的仓库授权范围已变化"
             )
         for file in diff.files:
             # 包含行内容、跳过原因和位置，避免树相同但差异解释已改变。
@@ -384,7 +434,7 @@ def _workflow_dependencies(
                     prepared.payload, prompt_limit
                 )
                 prepared = replace(prepared, payload=prompt)
-            registry = ToolRegistry(permissions=_REVIEW_TOOL_PERMISSIONS)
+            registry = ToolRegistry(permissions=permissions)
             registry.register(snapshot_diff_tool(prepared_input.diff))
             for tool in snapshot_file_tools(
                 prepared_input.diff,
@@ -396,12 +446,55 @@ def _workflow_dependencies(
                 registry.register(tool)
             return prepared, registry, context
 
+        async def extend(
+            prompt: ReviewPrompt,
+            tools: AgentTools,
+            context: ContextManifest,
+            limit: int,
+            remaining: float,
+        ) -> tuple[ReviewPrompt, ContextManifest]:
+            assert extensions is not None and isinstance(tools, ToolRegistry)
+            paths = tuple(
+                sorted(
+                    {
+                        version.path
+                        for file in diff.files
+                        for version in (file.base, file.head)
+                        if version is not None
+                    }
+                )
+            )
+            prompt, context = enrich(extensions, paths, prompt, context, limit)
+            if extensions.enable_mcp:
+                assert extensions.mcp is not None
+                names, diagnostics = await discover(extensions.mcp, remaining)
+                external_tools = []
+                for name in names:
+                    tool = readonly_tool(extensions.mcp, name)
+                    tools.register(tool)
+                    external_tools.append(
+                        ExternalTool(
+                            name=tool.name,
+                            source=extensions.mcp.endpoint,
+                            version=extensions.mcp.version,
+                        )
+                    )
+                context = context.model_copy(
+                    update={
+                        "diagnostics": context.diagnostics + diagnostics,
+                        "external_tools": tuple(external_tools),
+                    }
+                )
+            return prompt, context
+
         return WorkflowInput(
             captured.snapshot,
             digest.hexdigest(),
             lambda limit: _prepare_review_prompt(diff, limit),
-            lambda: build_review_tools(diff, permissions=_REVIEW_TOOL_PERMISSIONS),
+            lambda: build_review_tools(diff, permissions=permissions),
             advanced,
+            extend if use_extensions else None,
+            EXTENSION_INSTRUCTIONS if use_extensions else "",
         )
 
     async def generate(
