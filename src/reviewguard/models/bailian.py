@@ -20,11 +20,17 @@ from openai import (
     omit,
 )
 from openai.types.chat import (
+    ChatCompletionAssistantMessageParam,
     ChatCompletionFunctionToolParam,
     ChatCompletionMessageParam,
 )
 
 from reviewguard.config.settings import ConfigError, ReviewConfig
+from reviewguard.schemas.agent import (
+    AgentAssistantMessage,
+    AgentHistory,
+    InstructionMessage,
+)
 from reviewguard.schemas.model import (
     AssistantMessage,
     ModelTurn,
@@ -243,6 +249,80 @@ async def generate_with_tools(
     工具参数解码为 JSON 对象，调用方负责按工具 Schema 校验和执行。
     服务失败或响应无效时抛出相应模型异常。取消向上传播并关闭客户端。
     """
+    return await _generate_tool_turn(
+        config,
+        model=model,
+        messages=_prompt_messages(prompt, system_prompt),
+        tools=tools,
+    )
+
+
+async def generate_agent_turn(
+    history: AgentHistory,
+    tools: tuple[ToolDefinition, ...],
+    *,
+    config: ReviewConfig,
+    model: str,
+) -> ModelTurn:
+    """发送完整的 Agent 历史。每批工具请求须已全部回传。"""
+    if history.summary().pending_tool_call_count:
+        raise ValueError("模型请求前须回传本批全部工具结果")
+    return await _generate_tool_turn(
+        config, model=model, messages=_agent_messages(history), tools=tools
+    )
+
+
+def _agent_messages(history: AgentHistory) -> list[ChatCompletionMessageParam]:
+    messages: list[ChatCompletionMessageParam] = []
+    for entry in history.messages:
+        if isinstance(entry, InstructionMessage):
+            if entry.role == "system":
+                messages.append({"role": "system", "content": entry.content})
+            else:
+                messages.append({"role": "user", "content": entry.content})
+        elif isinstance(entry, AgentAssistantMessage):
+            message = entry.message
+            assistant: ChatCompletionAssistantMessageParam = {
+                "role": "assistant",
+                "content": message.content,
+            }
+            if message.tool_calls:
+                assistant["tool_calls"] = [
+                    {
+                        "id": call.id,
+                        "type": "function",
+                        "function": {
+                            "name": call.name,
+                            "arguments": json.dumps(call.arguments, ensure_ascii=False),
+                        },
+                    }
+                    for call in message.tool_calls
+                ]
+            messages.append(assistant)
+        else:
+            result = entry.result
+            payload = (
+                {"error": result.error}
+                if result.error is not None
+                else {"content": result.content, "truncated": result.truncated}
+            )
+            messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": result.call_id,
+                    "content": json.dumps(payload, ensure_ascii=False),
+                }
+            )
+    return messages
+
+
+async def _generate_tool_turn(
+    config: ReviewConfig,
+    *,
+    model: str,
+    messages: list[ChatCompletionMessageParam],
+    tools: Sequence[ToolDefinition],
+) -> ModelTurn:
     base_url = _base_url(config)
     definitions: list[ChatCompletionFunctionToolParam] = []
     tool_names: set[str] = set()
@@ -278,7 +358,7 @@ async def generate_with_tools(
         ) as client:
             response = await client.chat.completions.with_raw_response.create(
                 model=model,
-                messages=_prompt_messages(prompt, system_prompt),
+                messages=messages,
                 stream=False,
                 tools=definitions or omit,
             )
