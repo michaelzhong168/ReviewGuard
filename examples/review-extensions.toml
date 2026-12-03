@@ -1,0 +1,41 @@
+# 复制到待审查仓库之外，设置仓库绝对根路径并审核内容。
+repository = "/absolute/path/to/repository"
+enable_skills = false
+enable_rag = false
+enable_mcp = false
+max_prompt_bytes = 4096
+rules = ["input-validation"]
+
+[[skills]]
+name = "swift-ownership"
+source = "review-policy/swift-ownership"
+version = "1"
+paths = ["*.swift"]
+text = "检查逃逸闭包和生命周期终止时的所有权，沿实际持有关系判断是否会造成循环引用。"
+
+[[skills]]
+name = "flutter-lifecycle"
+source = "review-policy/flutter-lifecycle"
+version = "1"
+paths = ["*.dart"]
+text = "检查异步间隔后的 mounted 状态，以及 dispose 时是否释放监听器和订阅。"
+
+[[skills]]
+name = "python-input"
+source = "review-policy/python-input"
+version = "1"
+paths = ["*.py"]
+rules = ["input-validation"]
+text = "检查外部输入的类型、范围和权限校验。沿调用链核对可达性和失败后的状态。"
+
+[[documents]]
+name = "queue-contract"
+source = "review-policy/queue-contract.md"
+version = "1"
+paths = ["*queue*.py"]
+text = "enqueue 的返回值应保持调用方可重试约定。"
+
+[mcp]
+endpoint = "http://127.0.0.1:8765/mcp"
+version = "1"
+tools = ["review_policy"]

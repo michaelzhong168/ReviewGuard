@@ -133,3 +133,21 @@ reviewguard --base HEAD^ --head HEAD --mode verified --advanced-context --format
 ```sh
 REVIEWGUARD_TEST_SEMGREP=1 uv run --locked pytest -q -W error tests/phase-05
 ```
+
+## Phase 06 · 可选审查扩展
+
+将 [扩展清单样例](examples/review-extensions.toml) 复制到待审查仓库之外。管理员审核清单，填写仓库绝对根路径，再按需开启 `enable_skills`、`enable_rag`、`enable_mcp`。
+
+```bash
+reviewguard --staged --mode verified --extensions /path/to/review-extensions.toml --format json
+```
+
+- **Skills** 按变更路径 glob 和规则匹配，按名称排序。应用将已批准的指导发给 Reviewer。
+- **RAG** 从当前清单的已批准正文重建 SQLite FTS5 索引。检索结果带来源、版本、正文摘要和行范围。修改或删除清单文档在下一次运行生效。
+- **MCP** 支持在明确批准的本机 HTTP 端点获取参考资料。适配器使用 MCP 2025-06-18 Streamable HTTP，读取工具列表的首页，且只执行允许清单内显式声明只读的无参数文本工具。服务从应用接收固定空参数。读取、重发现、输出和会话关闭受截止时间约束。启用前请审核该服务及工具实现。 [MCP 传输规范](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports)
+
+启用扩展的运行使用内存工作流，可与 `--advanced-context` 一起打开。外部内容使用现有模型配置发送给 Reviewer，Verifier 使用固定 Git 证据。JSON 报告的 `context` 记录外部引用、纳入字节、裁剪、调用结果与降级诊断。默认仅运行原有审查路径。
+
+```bash
+uv run --locked pytest -q -W error tests/phase-06
+```

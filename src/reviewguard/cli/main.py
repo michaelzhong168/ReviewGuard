@@ -94,6 +94,10 @@ def review(
     advanced_context: Annotated[
         bool, typer.Option(help="在 verified 模式启用高级上下文与本地静态分析。")
     ] = False,
+    extensions: Annotated[
+        Path | None,
+        typer.Option(help="管理员批准的仓库外扩展 TOML 清单。", dir_okay=False),
+    ] = None,
     resume: Annotated[
         str | None, typer.Option(help="从指定检查点恢复原运行 ID。")
     ] = None,
@@ -129,6 +133,10 @@ def review(
         raise typer.BadParameter(
             "高级上下文用于新建 verified 审查。", param_hint="--advanced-context"
         )
+    if extensions is not None and (resume is not None or mode != ReviewMode.VERIFIED):
+        raise typer.BadParameter(
+            "扩展清单用于新建 verified 审查。", param_hint="--extensions"
+        )
     if not model.strip():
         raise typer.BadParameter("模型名称必须为非空字符串。", param_hint="--model")
 
@@ -153,6 +161,7 @@ def review(
                 resume,
                 verify_findings=mode == ReviewMode.VERIFIED,
                 advanced_context=advanced_context,
+                extensions_path=extensions,
             )
         else:
             assert request is not None
@@ -182,8 +191,10 @@ def _workflow(
     *,
     verify_findings: bool,
     advanced_context: bool,
+    extensions_path: Path | None,
 ) -> ReviewReport:
     from reviewguard.bootstrap import run_workflow_review
+    from reviewguard.config.extensions import ExtensionConfigError
     from reviewguard.persistence.workflow import WorkflowStorageError
     from reviewguard.workflows.review import WorkflowError
 
@@ -199,8 +210,9 @@ def _workflow(
             run_id=run_id,
             verify_findings=verify_findings,
             advanced_context=advanced_context,
+            extensions_path=extensions_path,
         )
-    except (WorkflowError, WorkflowStorageError) as error:
+    except (ExtensionConfigError, WorkflowError, WorkflowStorageError) as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(1) from None
 
