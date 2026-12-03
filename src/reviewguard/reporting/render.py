@@ -59,12 +59,33 @@ def render_markdown(report: ReviewReport) -> str:
         head = report.snapshot.head
         head_id = head.commit_id if head.kind == "commit" else head.snapshot_id
         lines.append(f"- **目标版本** {head.kind} {_plain_text(head_id)}")
+    if report.coverage is not None:
+        included = report.coverage.included_files
+        total = report.coverage.total_files
+        lines.append(
+            f"- **初始 Diff 覆盖率** {included}/{total} 个变更文件（{included / total:.1%}）"
+        )
+    if report.exploration is not None:
+        exploration = report.exploration
+        lines.append(
+            f"- **探索停止原因** `{exploration.stop_reason}`"
+            f" · {exploration.model_steps} 轮模型 · {exploration.tool_calls} 次工具"
+        )
     if report.issue is not None:
         issue = report.issue
         lines.append(
             f"- **原因** {_plain_text(issue.stage)} / {_plain_text(issue.code)}"
             f" · {_plain_text(issue.message)}"
         )
+    if report.exploration is not None and report.exploration.evidence:
+        lines.extend(["", "## 工具证据"])
+        for evidence in report.exploration.evidence:
+            location = evidence.location
+            lines.append(
+                f"- `{evidence.tool}` · {_plain_text(location.path)}"
+                f":{location.start_line}–{location.end_line} ({location.side.value})"
+            )
+        lines.append("")
     if report.status == ReviewStatus.COMPLETED or report.findings:
         lines.extend(["", f"## 发现（{len(report.findings)}）"])
 

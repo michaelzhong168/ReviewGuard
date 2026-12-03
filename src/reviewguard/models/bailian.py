@@ -263,12 +263,17 @@ async def generate_agent_turn(
     *,
     config: ReviewConfig,
     model: str,
+    max_output_tokens: int | None = None,
 ) -> ModelTurn:
     """发送完整的 Agent 历史。每批工具请求须已全部回传。"""
     if history.summary().pending_tool_call_count:
         raise ValueError("模型请求前须回传本批全部工具结果")
     return await _generate_tool_turn(
-        config, model=model, messages=_agent_messages(history), tools=tools
+        config,
+        model=model,
+        messages=_agent_messages(history),
+        tools=tools,
+        max_output_tokens=max_output_tokens,
     )
 
 
@@ -322,6 +327,7 @@ async def _generate_tool_turn(
     model: str,
     messages: list[ChatCompletionMessageParam],
     tools: Sequence[ToolDefinition],
+    max_output_tokens: int | None = None,
 ) -> ModelTurn:
     base_url = _base_url(config)
     definitions: list[ChatCompletionFunctionToolParam] = []
@@ -361,6 +367,7 @@ async def _generate_tool_turn(
                 messages=messages,
                 stream=False,
                 tools=definitions or omit,
+                max_tokens=max_output_tokens if max_output_tokens is not None else omit,
             )
 
     payload = _read_payload(response.http_response, tools_enabled=bool(definitions))

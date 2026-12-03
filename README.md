@@ -58,3 +58,22 @@ Phase 00 工程底座提供配置、Git 和百炼适配器的装配入口 `revie
 | `get_git_history` | `repository:read_history` | 提交审查查询固定的 `base..head`，本地变更查询采集时的 HEAD 历史。返回提交 ID 和标题。 |
 
 三项工具均可传仓库相对 `path`（文件或目录）和 `limit`（默认 20，上限 100）。JSON Lines 首行记录来源及 `has_more`，后续逐条返回结果。每次调用上限为 5 秒和 32 KiB 输出。达到输出字节上限时，`ToolResult.truncated` 为真，末行可能被裁剪。搜索读取固定快照的 UTF-8 文本，按路径与行号输出。输入超出 4096 个文件或 8 MiB 时返回 `output_limit`，可缩小路径范围。缺少 `rg` 时返回 `dependency_unavailable`。
+
+## 对照基础审查与 Agent 审查
+
+对同一对提交运行两种模式。默认 `basic` 只把选中的 Diff 行发给模型。`agent` 需要支持 Tool Calling 的百炼模型，也会发送从该 Git 快照读取的关联代码。
+
+```sh
+reviewguard --base HEAD^ --head HEAD --mode basic --model qwen3.8-flash --format json
+reviewguard --base HEAD^ --head HEAD --mode agent --model qwen3.8-flash --format json
+```
+
+Agent 可查询差异、文件清单、文本行和搜索结果。整次运行默认 30 秒，Agent 最多运行 6 轮模型、调度 8 次工具，并累计使用最多 128 KiB 的探索上下文。提前停止的报告标为部分完成，保留已回传的工具证据及停止原因。初始 Diff 覆盖率按完整纳入提示的变更文件数计算。即使覆盖率为 100%，预算用尽也可能导致审查部分完成。
+
+两种模式共用 `ReviewReport`。有探索结果时，JSON 的 `exploration.evidence` 记录工具返回的位置，侧别对应报告 `snapshot` 中的固定版本。该字段记录本轮读到的位置，发现仍锚定于初始 Diff 中的变更行。Python 调用方可通过 `run_review(..., mode=ReviewMode.AGENT)` 启用同一流程。
+
+离线跨文件样例采用两次固定提交之间的标签变更。运行以下命令对照两种模式，并复验工具预算耗尽后的报告。测试使用真实 Git 和替换 HTTP 传输的真实 SDK。
+
+```sh
+uv run --locked pytest -q -W error tests/phase-02/test_unit_02_08_agent_review.py
+```

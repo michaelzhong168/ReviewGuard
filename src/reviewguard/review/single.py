@@ -7,6 +7,8 @@ from time import monotonic
 from uuid import uuid4
 
 from reviewguard.schemas.review import (
+    DiffCoverage,
+    ExplorationDetails,
     Finding,
     ReviewIssue,
     ReviewReport,
@@ -32,6 +34,7 @@ class PreparedPrompt[T]:
     payload: T | None = field(repr=False)
     omitted_changes: bool = False
     omission_detail: str = ""
+    coverage: DiffCoverage | None = None
 
 
 @dataclass(frozen=True)
@@ -40,6 +43,8 @@ class ReviewModelResult:
 
     text: str = field(repr=False)
     usage: ReviewTokenUsage | None = None
+    findings: tuple[Finding, ...] | None = field(default=None, repr=False)
+    exploration: ExplorationDetails | None = None
 
 
 class ReviewStageError(RuntimeError):
@@ -74,7 +79,7 @@ def run_once[Changes, Prompt](
     timeout_seconds: float = 30,
     is_cancelled: Callable[[], bool] | None = None,
 ) -> ReviewReport:
-    """返回一次审查的报告，模型阶段最多调用一次。
+    """返回一次审查的报告，模型阶段由注入的执行函数负责。
 
     采集和模型接收整次运行的剩余秒数。同步依赖负责各自的 I/O 超时，
     取消在各阶段边界检查。已知依赖错误通过 ReviewStageError 报告，
@@ -88,6 +93,8 @@ def run_once[Changes, Prompt](
     run_id = uuid4().hex
     snapshot = None
     usage = None
+    coverage = None
+    exploration = None
     stage = "capture"
 
     def remaining_seconds() -> float:
@@ -109,6 +116,10 @@ def run_once[Changes, Prompt](
             request=request,
             snapshot=snapshot,
             usage=usage,
+            coverage=coverage
+            if status == ReviewStatus.PARTIAL or exploration
+            else None,
+            exploration=exploration,
             status=status,
             findings=findings if findings is not None else [],
             issue=issue,
@@ -124,6 +135,7 @@ def run_once[Changes, Prompt](
 
         stage = "prompt"
         prompt = build_prompt(captured.changes)
+        coverage = prompt.coverage
         remaining = remaining_seconds()
         if prompt.payload is None:
             return report(
@@ -139,10 +151,25 @@ def run_once[Changes, Prompt](
         stage = "model"
         result = generate(prompt.payload, remaining)
         usage = result.usage
+        exploration = result.exploration
+        if exploration is not None and exploration.stop_reason != "completed":
+            reason = exploration.stop_reason
+            return report(
+                ReviewStatus.CANCELLED
+                if reason == "cancelled"
+                else ReviewStatus.PARTIAL,
+                issue=ReviewIssue(
+                    stage="exploration",
+                    code=f"agent_{reason}",
+                    message="探索提前停止，尚未取得完整审查结果",
+                ),
+            )
         remaining_seconds()
 
         stage = "parse"
-        findings = parse(result.text)
+        findings = (
+            parse(result.text) if result.findings is None else list(result.findings)
+        )
         remaining_seconds()
         if locate is not None:
             stage = "locate"
@@ -178,6 +205,18 @@ def run_once[Changes, Prompt](
                 stage="prompt",
                 code="input_coverage_limited",
                 message="部分变更未纳入审查输入" + prompt.omission_detail,
+            ),
+        )
+    if exploration is not None and (
+        exploration.tool_errors or exploration.truncated_results
+    ):
+        return report(
+            ReviewStatus.PARTIAL,
+            findings,
+            ReviewIssue(
+                stage="exploration",
+                code="tool_results_limited",
+                message="部分工具调用失败或结果被截断",
             ),
         )
     return report(ReviewStatus.COMPLETED, findings)
