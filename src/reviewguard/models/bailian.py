@@ -1,28 +1,49 @@
 """发起单次阿里云百炼请求并读取生成内容与模型用量。"""
 
+import json
 import logging
-from collections.abc import Iterator
+import re
+from collections.abc import AsyncIterator, Iterator, Sequence
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 
-from httpx import URL, InvalidURL, Response, SyncByteStream
+from httpx import URL, AsyncByteStream, InvalidURL, Response, SyncByteStream
 from openai import (
     APIConnectionError,
     APIStatusError,
     APITimeoutError,
+    AsyncOpenAI,
+    DefaultAsyncHttpxClient,
     DefaultHttpxClient,
     OpenAI,
     omit,
 )
-from openai.types.chat import ChatCompletionMessageParam
+from openai.types.chat import (
+    ChatCompletionFunctionToolParam,
+    ChatCompletionMessageParam,
+)
 
 from reviewguard.config.settings import ConfigError, ReviewConfig
+from reviewguard.schemas.model import (
+    AssistantMessage,
+    ModelTurn,
+    TokenUsage,
+    ToolCall,
+    ToolDefinition,
+)
 
 
 class _BailianClient(OpenAI):
     @property
     def default_headers(self) -> dict[str, str]:
         # 由 SDK 根据显式凭据生成认证头。百炼请求不继承 OpenAI 环境请求头。
+        return self.auth_headers
+
+
+class _AsyncBailianClient(AsyncOpenAI):
+    @property
+    def default_headers(self) -> dict[str, str]:
         return self.auth_headers
 
 
@@ -47,13 +68,8 @@ class LLMTimeoutError(LLMRequestError):
     """请求发送或读取时超过套接字超时。"""
 
 
-@dataclass(frozen=True)
-class TokenUsage:
-    """服务报告的输入、输出和总 Token 数。"""
-
-    input_tokens: int
-    output_tokens: int
-    total_tokens: int
+class LLMToolUnsupportedError(LLMRequestError):
+    """服务明确拒绝模型的工具调用能力。"""
 
 
 class LLMResponseError(RuntimeError):
@@ -84,6 +100,22 @@ class _BoundedResponseStream(SyncByteStream):
         self._stream.close()
 
 
+class _AsyncBoundedResponseStream(AsyncByteStream):
+    def __init__(self, stream: AsyncByteStream) -> None:
+        self._stream = stream
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        remaining = _MAX_RESPONSE_BYTES
+        async for chunk in self._stream:
+            remaining -= len(chunk)
+            if remaining < 0:
+                raise LLMResponseTooLargeError("模型响应超过字节上限")
+            yield chunk
+
+    async def aclose(self) -> None:
+        await self._stream.aclose()
+
+
 def _bound_response(response: Response) -> None:
     if (
         response.headers.get("content-encoding", "identity").strip().lower()
@@ -93,9 +125,19 @@ def _bound_response(response: Response) -> None:
     if response.is_stream_consumed:
         if len(response.content) > _MAX_RESPONSE_BYTES:
             raise LLMResponseTooLargeError("模型响应超过字节上限")
-    else:
-        assert isinstance(response.stream, SyncByteStream)
+    elif isinstance(response.stream, SyncByteStream):
         response.stream = _BoundedResponseStream(response.stream)
+    else:
+        assert isinstance(response.stream, AsyncByteStream)
+        response.stream = _AsyncBoundedResponseStream(response.stream)
+
+
+async def _bound_async_response(response: Response) -> None:
+    try:
+        _bound_response(response)
+    except LLMResponseError:
+        await response.aclose()
+        raise
 
 
 class LLMTruncatedError(LLMResponseError):
@@ -152,27 +194,12 @@ def _generate(
     max_output_tokens: int | None = None,
     system_prompt: str | None = None,
 ) -> LLMResult:
-    if config.base_url is None:
-        raise ConfigError("模型调用需要配置 LLM_BASE_URL")
+    base_url = _base_url(config)
+    messages = _prompt_messages(prompt, system_prompt)
 
-    try:
-        base_url = URL(config.base_url)
-    except InvalidURL:
-        raise ConfigError("LLM_BASE_URL 地址无效") from None
-
-    if base_url.userinfo or base_url.query or base_url.fragment:
-        raise ConfigError("LLM_BASE_URL 地址不得包含凭据、查询参数或片段")
-
-    messages: list[ChatCompletionMessageParam] = []
-    if system_prompt is not None:
-        messages.append({"role": "system", "content": system_prompt})
-    messages.append({"role": "user", "content": prompt})
-
-    # SDK 的 DEBUG 记录可能包含请求内容。仅抑制当前审查调用的记录。
-    logging.getLogger("openai._base_client").addFilter(_filter_sdk_log)
-    log_scope = _model_request_active.set(True)
-    try:
-        with _BailianClient(
+    with (
+        _map_request_errors(),
+        _BailianClient(
             api_key=config.api_key.get_secret_value(),
             base_url=base_url,
             timeout=config.timeout_seconds,
@@ -183,23 +210,140 @@ def _generate(
                 headers={"Accept-Encoding": "identity"},
                 event_hooks={"response": [_bound_response]},
             ),
+        ) as client,
+    ):
+        response = client.chat.completions.with_raw_response.create(
+            model=model,
+            messages=messages,
+            stream=False,
+            response_format={"type": "json_object"}
+            if max_output_tokens is not None
+            else omit,
+            max_completion_tokens=max_output_tokens
+            if max_output_tokens is not None
+            else omit,
+        )
+
+    payload = _read_payload(response.http_response)
+    usage = _read_usage(payload.get("usage"))
+    return LLMResult(_read_text(payload.get("choices"), usage), usage)
+
+
+async def generate_with_tools(
+    config: ReviewConfig,
+    *,
+    model: str,
+    prompt: str,
+    tools: Sequence[ToolDefinition] = (),
+    system_prompt: str | None = None,
+) -> ModelTurn:
+    """发起一次非流式请求。工具为空时省略工具字段。
+
+    保留助手文本、完成原因、调用顺序、调用 ID 和可选用量。
+    工具参数解码为 JSON 对象，调用方负责按工具 Schema 校验和执行。
+    服务失败或响应无效时抛出相应模型异常。取消向上传播并关闭客户端。
+    """
+    base_url = _base_url(config)
+    definitions: list[ChatCompletionFunctionToolParam] = []
+    tool_names: set[str] = set()
+    for tool in tools:
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", tool.name):
+            raise ValueError("工具名称必须由 1 至 64 个字母、数字、下划线或连字符组成")
+        if tool.name in tool_names:
+            raise ValueError("工具定义名称重复")
+        tool_names.add(tool.name)
+        definitions.append(
+            {
+                "type": "function",
+                "function": {
+                    "name": tool.name,
+                    "description": tool.description,
+                    "parameters": tool.parameters,
+                },
+            }
+        )
+
+    with _map_request_errors(tools_enabled=bool(definitions)):
+        async with _AsyncBailianClient(
+            api_key=config.api_key.get_secret_value(),
+            base_url=base_url,
+            timeout=config.timeout_seconds,
+            max_retries=0,
+            http_client=DefaultAsyncHttpxClient(
+                follow_redirects=False,
+                trust_env=False,
+                headers={"Accept-Encoding": "identity"},
+                event_hooks={"response": [_bound_async_response]},
+            ),
         ) as client:
-            response = client.chat.completions.with_raw_response.create(
+            response = await client.chat.completions.with_raw_response.create(
                 model=model,
-                messages=messages,
+                messages=_prompt_messages(prompt, system_prompt),
                 stream=False,
-                response_format={"type": "json_object"}
-                if max_output_tokens is not None
-                else omit,
-                max_completion_tokens=max_output_tokens
-                if max_output_tokens is not None
-                else omit,
+                tools=definitions or omit,
             )
+
+    payload = _read_payload(response.http_response, tools_enabled=bool(definitions))
+    usage = _read_usage(payload.get("usage"))
+    reason, message = _read_message(payload.get("choices"), usage, allow_tools=True)
+    calls = message.get("tool_calls")
+    if reason == "stop":
+        if calls is not None and calls != []:
+            raise LLMResponseError("模型工具请求与完成原因不一致", usage=usage)
+        return ModelTurn(AssistantMessage(_require_text(message, usage)), "stop", usage)
+
+    content = message.get("content")
+    if content is not None and not isinstance(content, str):
+        raise LLMResponseError("模型助手文本字段无效", usage=usage)
+    requests = _read_tool_calls(calls, tool_names, usage)
+    return ModelTurn(AssistantMessage(content, requests), "tool_calls", usage)
+
+
+def _base_url(config: ReviewConfig) -> URL:
+    if config.base_url is None:
+        raise ConfigError("模型调用需要配置 LLM_BASE_URL")
+
+    try:
+        base_url = URL(config.base_url)
+    except InvalidURL:
+        raise ConfigError("LLM_BASE_URL 地址无效") from None
+
+    if base_url.userinfo or base_url.query or base_url.fragment:
+        raise ConfigError("LLM_BASE_URL 地址不得包含凭据、查询参数或片段")
+    return base_url
+
+
+def _prompt_messages(
+    prompt: str, system_prompt: str | None
+) -> list[ChatCompletionMessageParam]:
+    messages: list[ChatCompletionMessageParam] = []
+    if system_prompt is not None:
+        messages.append({"role": "system", "content": system_prompt})
+    messages.append({"role": "user", "content": prompt})
+
+    return messages
+
+
+@contextmanager
+def _map_request_errors(*, tools_enabled: bool = False) -> Iterator[None]:
+    # SDK 的 DEBUG 记录可能包含请求内容。仅抑制当前审查调用的记录。
+    logging.getLogger("openai._base_client").addFilter(_filter_sdk_log)
+    log_scope = _model_request_active.set(True)
+    try:
+        yield
     except APITimeoutError:
         raise LLMTimeoutError("模型请求超时") from None
     except APIStatusError as error:
         if error.status_code == 400 and error.code in _CONTENT_BLOCK_CODES:
             raise LLMRefusalError("模型服务拦截了请求或回复") from None
+        if tools_enabled and error.status_code in (400, 404, 422):
+            if _tools_unsupported(error.body):
+                raise LLMToolUnsupportedError(
+                    "模型服务不支持此请求的工具调用"
+                ) from None
+            raise LLMRequestError(
+                f"模型服务拒绝工具调用请求（HTTP {error.status_code}）"
+            ) from None
         raise LLMRequestError(f"模型服务返回 HTTP {error.status_code}") from None
     except APIConnectionError as error:
         if isinstance(error.__cause__, LLMResponseError):
@@ -208,8 +352,29 @@ def _generate(
     finally:
         _model_request_active.reset(log_scope)
 
+
+def _tools_unsupported(error: object) -> bool:
+    if not isinstance(error, dict):
+        return False
+    if error.get("code") in ("unsupported_tool_calling", "tool_calling_not_supported"):
+        return True
+    message = error.get("message")
+    return (
+        isinstance(message, str)
+        and re.search(
+            r"(?:does not support|doesn't support|unsupported)\s+(?:the\s+)?"
+            r"(?:function calling|tool calling|tools\b)|"
+            r"(?:function calling|tool calling|tools)\s+(?:is |are )?not supported",
+            message,
+            re.IGNORECASE,
+        )
+        is not None
+    )
+
+
+def _read_payload(response: Response, *, tools_enabled: bool = False) -> dict:
     try:
-        payload = response.http_response.json()
+        payload = response.json()
     except (ValueError, RecursionError):
         raise LLMResponseError("模型响应含有无效的 JSON") from None
 
@@ -219,13 +384,20 @@ def _generate(
     if error is not None:
         if isinstance(error, dict) and error.get("code") in _CONTENT_BLOCK_CODES:
             raise LLMRefusalError("模型服务拦截了请求或回复")
+        if tools_enabled and _tools_unsupported(error):
+            raise LLMToolUnsupportedError("模型服务不支持此请求的工具调用")
         raise LLMRequestError("模型服务报告生成失败")
-
-    usage = _read_usage(payload.get("usage"))
-    return LLMResult(_read_text(payload.get("choices"), usage), usage)
+    return payload
 
 
 def _read_text(choices: object, usage: TokenUsage | None) -> str:
+    _, message = _read_message(choices, usage)
+    return _require_text(message, usage)
+
+
+def _read_message(
+    choices: object, usage: TokenUsage | None, *, allow_tools: bool = False
+) -> tuple[str, dict]:
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
         raise LLMResponseError("模型响应缺少有效的候选结果", usage=usage)
 
@@ -235,7 +407,7 @@ def _read_text(choices: object, usage: TokenUsage | None) -> str:
         raise LLMTruncatedError("模型输出达到限额，响应被截断", usage=usage)
     if finish_reason == "content_filter":
         raise LLMRefusalError("模型服务拦截了回复", usage=usage)
-    if finish_reason != "stop":
+    if finish_reason != "stop" and not (allow_tools and finish_reason == "tool_calls"):
         raise LLMResponseError("模型响应未正常完成", usage=usage)
 
     message = choice.get("message")
@@ -247,10 +419,56 @@ def _read_text(choices: object, usage: TokenUsage | None) -> str:
             raise LLMResponseError("模型拒绝字段无效", usage=usage)
         if refusal.strip():
             raise LLMRefusalError("模型拒绝回答", usage=usage)
+    return finish_reason, message
+
+
+def _require_text(message: dict, usage: TokenUsage | None) -> str:
     text = message.get("content")
     if not isinstance(text, str) or not text.strip():
         raise LLMResponseError("模型响应缺少可用文本", usage=usage)
     return text
+
+
+def _reject_json_constant(value: str) -> None:
+    raise ValueError("工具参数包含非标准 JSON 常量")
+
+
+def _read_tool_calls(
+    calls: object, tool_names: set[str], usage: TokenUsage | None
+) -> tuple[ToolCall, ...]:
+    if not tool_names:
+        raise LLMResponseError("工具未启用时模型返回了工具调用", usage=usage)
+    if not isinstance(calls, list) or not calls:
+        raise LLMResponseError("模型响应缺少工具调用", usage=usage)
+
+    requests = []
+    seen_ids: set[str] = set()
+    for call in calls:
+        if not isinstance(call, dict) or call.get("type") != "function":
+            raise LLMResponseError("模型工具调用类型无效", usage=usage)
+        call_id = call.get("id")
+        if not isinstance(call_id, str) or not call_id.strip():
+            raise LLMResponseError("模型工具调用缺少有效 ID", usage=usage)
+        if call_id in seen_ids:
+            raise LLMResponseError("模型工具调用 ID 重复", usage=usage)
+        function = call.get("function")
+        if not isinstance(function, dict):
+            raise LLMResponseError("模型工具调用缺少函数对象", usage=usage)
+        name = function.get("name")
+        if not isinstance(name, str) or name not in tool_names:
+            raise LLMResponseError("模型请求了未声明的工具", usage=usage)
+        raw_arguments = function.get("arguments")
+        if not isinstance(raw_arguments, str):
+            raise LLMResponseError("模型工具参数必须为 JSON 字符串", usage=usage)
+        try:
+            arguments = json.loads(raw_arguments, parse_constant=_reject_json_constant)
+        except (ValueError, RecursionError):
+            raise LLMResponseError("模型工具参数含有无效的 JSON", usage=usage) from None
+        if not isinstance(arguments, dict):
+            raise LLMResponseError("模型工具参数必须解码为 JSON 对象", usage=usage)
+        seen_ids.add(call_id)
+        requests.append(ToolCall(call_id, name, arguments))
+    return tuple(requests)
 
 
 def _read_usage(usage: object) -> TokenUsage | None:
