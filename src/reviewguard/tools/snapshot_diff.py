@@ -24,7 +24,10 @@ def snapshot_diff_tool(diff: GitDiff) -> ReadOnlyTool[GetDiffArguments]:
 
     async def get_diff(_: GetDiffArguments) -> AsyncGenerator[str, None]:
         yield (
-            json.dumps({"base": _source(diff.base), "head": _source(diff.head)}) + "\n"
+            json.dumps(
+                {"base": snapshot_source(diff.base), "head": snapshot_source(diff.head)}
+            )
+            + "\n"
         )
         for file in diff.files:
             yield (
@@ -63,7 +66,8 @@ def snapshot_diff_tool(diff: GitDiff) -> ReadOnlyTool[GetDiffArguments]:
     )
 
 
-def _source(snapshot: CommitSnapshot | LocalSnapshot) -> dict[str, str]:
+def snapshot_source(snapshot: CommitSnapshot | LocalSnapshot) -> dict[str, str]:
+    """返回固定提交或本地快照的来源标识。"""
     if isinstance(snapshot, CommitSnapshot):
         return {"commit_id": snapshot.commit_id}
     return {"tree_id": snapshot.tree_id}

@@ -168,6 +168,27 @@ class GitRepository:
         """比较 index 与已跟踪工作区内容，排除尚未纳入 index 的文件。"""
         return self._capture_local(None)
 
+    def snapshot_files(
+        self, snapshot: CommitSnapshot | LocalSnapshot
+    ) -> tuple[GitFileVersion, ...]:
+        """列出同一仓库捕获的版本中的叶条目，保留 Git 模式。"""
+        if isinstance(snapshot, LocalSnapshot):
+            return snapshot.files
+        return tuple(self._tree_files(self.root, snapshot.commit_id))
+
+    def snapshot_blob(
+        self, snapshot: CommitSnapshot | LocalSnapshot, file: GitFileVersion
+    ) -> bytes:
+        """读取调用方从快照清单中选中的普通文件，不应用过滤器。"""
+        if (
+            isinstance(snapshot, LocalSnapshot)
+            and file.object_id in snapshot.worktree_blobs
+        ):
+            return snapshot.worktree_blobs[file.object_id]
+        return self._run(
+            self.root, "--no-replace-objects", "cat-file", "blob", file.object_id
+        )
+
     def _capture_commits(self, base: str, head: str) -> GitDiff:
         files = ()
         if base != head:
@@ -178,6 +199,7 @@ class GitRepository:
             CommitSnapshot(kind="commit", commit_id=base),
             CommitSnapshot(kind="commit", commit_id=head),
             files,
+            self.root,
         )
 
     def _diff_files(
@@ -334,7 +356,7 @@ class GitRepository:
                     raise error from None
                 if current_head != base_commit:
                     raise error
-            return result
+            return replace(result, repository_root=self.root)
 
     def _git_path(self, name: str) -> Path:
         value = self._run(
@@ -447,9 +469,9 @@ class GitRepository:
         )
 
     def _tree_files(self, directory: Path, tree: str) -> Iterator[GitFileVersion]:
-        for record in self._run(directory, "ls-tree", "-r", "-z", tree).split(b"\0")[
-            :-1
-        ]:
+        for record in self._run(
+            directory, "--no-replace-objects", "ls-tree", "-r", "-z", tree
+        ).split(b"\0")[:-1]:
             metadata, path = record.split(b"\t", 1)
             mode, _, object_id = metadata.decode("ascii").split()
             yield GitFileVersion(os.fsdecode(path), mode, object_id)

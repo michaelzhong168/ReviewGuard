@@ -18,6 +18,10 @@ class ToolErrorCode(StrEnum):
     UNKNOWN_TOOL = "unknown_tool"
     PERMISSION_DENIED = "permission_denied"
     INVALID_ARGUMENTS = "invalid_arguments"
+    FILE_NOT_FOUND = "file_not_found"
+    UNSUPPORTED_FILE = "unsupported_file"
+    LINE_RANGE_OUT_OF_BOUNDS = "line_range_out_of_bounds"
+    OUTPUT_LIMIT = "output_limit"
     TIMEOUT = "timeout"
     EXECUTION_FAILED = "execution_failed"
 
