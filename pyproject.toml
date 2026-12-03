@@ -6,22 +6,29 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "aiosqlite>=0.22,<1",
+    "celery[redis]>=5.5,<6",
+    "fastapi>=0.115,<1",
     "httpx>=0.28,<1",
     "langgraph>=1.2.25,<2",
     "langgraph-checkpoint>=4.3.2,<5",
+    "langgraph-checkpoint-postgres>=3,<4",
     "langgraph-checkpoint-sqlite>=3,<4",
     "langsmith>=0.16.6,<1",
     "openai>=2,<3",
+    "psycopg[binary,pool]>=3.2,<4",
     "pydantic>=2.12,<3",
+    "pygithub>=2.8,<3",
     "rich>=13,<16",
     "tree-sitter>=0.25,<0.26",
     "tree-sitter-python>=0.25,<0.26",
     "typer>=0.23,<1",
+    "uvicorn>=0.30,<1",
 ]
 
 [project.scripts]
 reviewguard = "reviewguard.cli.main:main"
 reviewguard-eval = "reviewguard.evaluation.cli:main"
+reviewguard-service = "reviewguard.service_main:main"
 
 [dependency-groups]
 dev = [
