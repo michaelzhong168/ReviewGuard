@@ -1,4 +1,4 @@
-"""供 Phase 00 安装与适配器测试复用的离线夹具。"""
+"""供各 Phase 复用的临时 Git 仓库与 SDK 离线传输夹具。"""
 
 import os
 import subprocess
@@ -14,6 +14,7 @@ from openai import DefaultHttpxClient
 
 
 def git(directory: Path, *args: str) -> bytes:
+    # 屏蔽全局与系统 Git 配置，避免开发机设置影响临时仓库。
     return subprocess.check_output(
         ["git", *args],
         cwd=directory,
@@ -28,6 +29,7 @@ def git(directory: Path, *args: str) -> bytes:
 
 @pytest.fixture
 def repository_path(tmp_path: Path) -> Path:
+    # 创建带初始提交的真实仓库，后续测试可构造各自的提交和工作区变更。
     git(tmp_path, "init", "-q")
     git(tmp_path, "config", "user.name", "ReviewGuard Test")
     git(tmp_path, "config", "user.email", "test@example.invalid")
@@ -39,6 +41,7 @@ def repository_path(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def transport(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    # 仅替换同步 HTTP 传输，保留真实 SDK 的构造请求和解析响应过程。
     handle_request = Mock()
 
     def build_client(**kwargs: Any) -> httpx.Client:
