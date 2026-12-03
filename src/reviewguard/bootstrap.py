@@ -1,8 +1,11 @@
 """为不同应用入口装配 Git、模型适配器与审查用例。"""
 
-from collections.abc import Callable, Mapping
+import asyncio
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
+from time import monotonic
 
 from reviewguard.config.settings import ConfigError, ReviewConfig, load_config
 from reviewguard.context.review import (
@@ -20,11 +23,14 @@ from reviewguard.models.bailian import (
     LLMResponseTooLargeError,
     LLMResult,
     LLMTimeoutError,
+    LLMToolUnsupportedError,
     LLMTruncatedError,
     TokenUsage,
+    generate_agent_turn,
     generate_json,
     generate_text,
 )
+from reviewguard.review.agent_review import AGENT_INSTRUCTIONS, explore_review
 from reviewguard.review.findings import normalize_findings
 from reviewguard.review.output import ReviewOutputError, parse_findings
 from reviewguard.review.single import (
@@ -34,14 +40,18 @@ from reviewguard.review.single import (
     ReviewStageError,
     run_once,
 )
+from reviewguard.schemas.agent import AgentHistory
+from reviewguard.schemas.model import ModelTurn, ToolDefinition
 from reviewguard.schemas.review import (
     BranchComparison,
     CommitRange,
     CommitSnapshot,
+    DiffCoverage,
     DiffSide,
     Finding,
     FindingLocation,
     IndexSnapshot,
+    ReviewMode,
     ReviewReport,
     ReviewRequest,
     ReviewSnapshot,
@@ -60,9 +70,9 @@ from reviewguard.tools.git import (
 )
 from reviewguard.tools.git_diff import DiffSkipReason, GitDiff, LocalSnapshot
 from reviewguard.tools.registry import ToolRegistry
-from reviewguard.tools.snapshot_diff import snapshot_diff_tool
-from reviewguard.tools.snapshot_files import snapshot_file_tools
-from reviewguard.tools.snapshot_search import snapshot_search_tools
+from reviewguard.tools.snapshot_diff import READ_DIFF_PERMISSION, snapshot_diff_tool
+from reviewguard.tools.snapshot_files import READ_FILES_PERMISSION, snapshot_file_tools
+from reviewguard.tools.snapshot_search import SEARCH_PERMISSION, snapshot_search_tools
 
 
 @dataclass(frozen=True)
@@ -103,6 +113,7 @@ def run_review(
     request: ReviewRequest,
     *,
     model: str,
+    mode: ReviewMode = ReviewMode.BASIC,
     overrides: Mapping[str, str] | None = None,
     timeout_seconds: float = 30,
     max_input_bytes: int = 32 * 1024,
@@ -112,6 +123,7 @@ def run_review(
     """用已授权仓库和配置的百炼业务空间执行单次审查。
 
     支持暂存、未暂存、共同祖先和提交范围。只有模型阶段加载百炼配置。
+    Agent 模式从同步入口启动有界事件循环。
     输入预算按消息正文 UTF-8 字节计，输出预算按服务的 Token 限额计。
     """
     if not model.strip():
@@ -124,15 +136,60 @@ def run_review(
     def capture(request: ReviewRequest, remaining: float) -> CapturedDiff[GitDiff]:
         return _capture_review_diff(directory, request, remaining)
 
-    def prepare(diff: GitDiff) -> PreparedPrompt[ReviewPrompt]:
-        return _prepare_review_prompt(diff, max_input_bytes)
+    mode = ReviewMode(mode)
+    prompt_limit = max_input_bytes
+    if mode == ReviewMode.AGENT:
+        prompt_limit -= len(AGENT_INSTRUCTIONS.encode())
 
-    def generate(prompt: ReviewPrompt, remaining: float) -> ReviewModelResult:
-        try:
+    def prepare(diff: GitDiff) -> PreparedPrompt[tuple[ReviewPrompt, GitDiff]]:
+        prepared = _prepare_review_prompt(diff, prompt_limit)
+        return PreparedPrompt(
+            (prepared.payload, diff) if prepared.payload is not None else None,
+            prepared.omitted_changes,
+            prepared.omission_detail,
+            prepared.coverage,
+        )
+
+    def generate(
+        payload: tuple[ReviewPrompt, GitDiff], remaining: float
+    ) -> ReviewModelResult:
+        prompt, diff = payload
+        deadline = monotonic() + remaining
+        with _map_review_model_errors():
             config = load_config(overrides=overrides)
             config = replace(
                 config, timeout_seconds=min(config.timeout_seconds, remaining)
             )
+            if mode == ReviewMode.AGENT:
+
+                async def turn(
+                    history: AgentHistory, tools: tuple[ToolDefinition, ...]
+                ) -> ModelTurn:
+                    with _map_review_model_errors():
+                        return await generate_agent_turn(
+                            history,
+                            tools,
+                            config=config,
+                            model=model,
+                            max_output_tokens=max_output_tokens,
+                        )
+
+                registry = build_review_tools(
+                    diff,
+                    permissions=frozenset(
+                        {READ_DIFF_PERMISSION, READ_FILES_PERMISSION, SEARCH_PERMISSION}
+                    ),
+                )
+
+                async def explore() -> ReviewModelResult:
+                    return await explore_review(
+                        prompt,
+                        model=turn,
+                        registry=registry,
+                        timeout_seconds=max(deadline - monotonic(), 1e-9),
+                    )
+
+                return asyncio.run(explore())
             result = generate_json(
                 config,
                 model=model,
@@ -140,24 +197,14 @@ def run_review(
                 prompt=prompt.user_message,
                 max_output_tokens=max_output_tokens,
             )
-        except ConfigError as error:
-            raise ReviewStageError("model_configuration_invalid", str(error)) from None
-        except LLMTimeoutError as error:
-            raise ReviewStageError("model_timeout", str(error)) from None
-        except LLMRequestError as error:
-            raise ReviewStageError("model_request_failed", str(error)) from None
-        except LLMResponseError as error:
-            code = "model_response_invalid"
-            if isinstance(error, LLMResponseTooLargeError):
-                code = "model_response_too_large"
-            elif isinstance(error, LLMTruncatedError):
-                code = "model_truncated"
-            elif isinstance(error, LLMRefusalError):
-                code = "model_refused"
-            raise ReviewStageError(
-                code, str(error), usage=_report_usage(error.usage)
-            ) from None
         return ReviewModelResult(result.text, _report_usage(result.usage))
+
+    def locate(
+        findings: list[Finding],
+        snapshot: ReviewSnapshot,
+        payload: tuple[ReviewPrompt, GitDiff],
+    ) -> tuple[list[Finding], bool]:
+        return _locate_review_findings(findings, snapshot, payload[0])
 
     return run_once(
         request,
@@ -165,10 +212,35 @@ def run_review(
         build_prompt=prepare,
         generate=generate,
         parse=_parse_review_findings,
-        locate=_locate_review_findings,
+        locate=locate,
         timeout_seconds=timeout_seconds,
         is_cancelled=is_cancelled,
     )
+
+
+@contextmanager
+def _map_review_model_errors() -> Iterator[None]:
+    try:
+        yield
+    except ConfigError as error:
+        raise ReviewStageError("model_configuration_invalid", str(error)) from None
+    except LLMTimeoutError as error:
+        raise ReviewStageError("model_timeout", str(error)) from None
+    except LLMToolUnsupportedError as error:
+        raise ReviewStageError("model_tools_unsupported", str(error)) from None
+    except LLMRequestError as error:
+        raise ReviewStageError("model_request_failed", str(error)) from None
+    except LLMResponseError as error:
+        code = "model_response_invalid"
+        if isinstance(error, LLMResponseTooLargeError):
+            code = "model_response_too_large"
+        elif isinstance(error, LLMTruncatedError):
+            code = "model_truncated"
+        elif isinstance(error, LLMRefusalError):
+            code = "model_refused"
+        raise ReviewStageError(
+            code, str(error), usage=_report_usage(error.usage)
+        ) from None
 
 
 def _capture_review_diff(
@@ -220,6 +292,7 @@ def _prepare_review_prompt(
     lines = []
     omitted_changes = False
     filtered_files = 0
+    file_changes: list[list[DiffLineLocation]] = []
     for file in diff.files:
         if file.skip_reason is DiffSkipReason.FILTER:
             filtered_files += 1
@@ -234,6 +307,8 @@ def _prepare_review_prompt(
         if file.skip_reason is not None or not file.hunks or invalid_path:
             omitted_changes = True
             continue
+        changes = []
+        valid = True
         for hunk in file.hunks:
             for line in hunk.lines:
                 base = (
@@ -250,9 +325,14 @@ def _prepare_review_prompt(
                 try:
                     text = line.content.decode("utf-8")
                 except UnicodeDecodeError:
+                    valid &= location.is_context
                     omitted_changes |= not location.is_context
                     continue
                 lines.append(DiffLine(location, text, has_newline=line.has_newline))
+                if not location.is_context:
+                    changes.append(location)
+        if valid and changes:
+            file_changes.append(changes)
 
     try:
         prompt = build_review_prompt(lines, max_input_bytes=max_input_bytes)
@@ -263,15 +343,28 @@ def _prepare_review_prompt(
         if filtered_files
         else ""
     )
+    included = set(prompt.included_locations)
+    coverage = DiffCoverage(
+        included_files=sum(
+            all(line in included for line in changes) for changes in file_changes
+        ),
+        total_files=len(diff.files),
+    )
     if all(location.is_context for location in prompt.included_locations):
         return PreparedPrompt(
-            None, omitted_changes=True, omission_detail=omission_detail
+            None,
+            omitted_changes=True,
+            omission_detail=omission_detail,
+            coverage=coverage,
         )
     omitted_changes |= any(
         not location.is_context for location in prompt.omitted_locations
     )
     return PreparedPrompt(
-        prompt, omitted_changes=omitted_changes, omission_detail=omission_detail
+        prompt,
+        omitted_changes=omitted_changes,
+        omission_detail=omission_detail,
+        coverage=coverage,
     )
 
 

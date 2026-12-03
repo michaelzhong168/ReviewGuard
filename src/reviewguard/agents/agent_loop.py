@@ -4,7 +4,7 @@ import asyncio
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field
-from typing import Literal
+from typing import Literal, Protocol
 
 from reviewguard.review.exploration_budget import ExplorationBudget, ExplorationUsage
 from reviewguard.review.output import parse_findings
@@ -15,13 +15,22 @@ from reviewguard.schemas.agent import (
     InstructionMessage,
     ToolResultMessage,
 )
-from reviewguard.schemas.model import ModelTurn, ToolDefinition
+from reviewguard.schemas.model import ModelTurn, ToolCall, ToolDefinition
 from reviewguard.schemas.review import Finding
-from reviewguard.tools.registry import ToolRegistry
+from reviewguard.schemas.tool import ToolResult
 
 _DEFAULT_BUDGET = ExplorationBudget()
 
 AgentModel = Callable[[AgentHistory, tuple[ToolDefinition, ...]], Awaitable[ModelTurn]]
+
+
+class AgentTools(Protocol):
+    """只读 Agent 循环使用的工具清单和调度接口。"""
+
+    def definitions(self) -> tuple[ToolDefinition, ...]: ...
+    async def dispatch(self, call: ToolCall) -> ToolResult: ...
+
+
 StopReason = Literal[
     "completed",
     "step_limit",
@@ -48,7 +57,7 @@ async def run_agent_loop(
     system_prompt: str,
     prompt: str,
     model: AgentModel,
-    registry: ToolRegistry,
+    registry: AgentTools,
     max_steps: int,
     budget: ExplorationBudget = _DEFAULT_BUDGET,
     cancel_event: asyncio.Event | None = None,

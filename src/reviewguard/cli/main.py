@@ -13,6 +13,7 @@ from reviewguard.reporting.render import render_json, render_markdown
 from reviewguard.schemas.review import (
     BranchComparison,
     CommitRange,
+    ReviewMode,
     ReviewRequest,
     ReviewSource,
     ReviewStatus,
@@ -78,6 +79,9 @@ def review(
     output_format: Annotated[
         _OutputFormat, typer.Option("--format", help="报告输出格式。")
     ] = _OutputFormat.TERMINAL,
+    mode: Annotated[
+        ReviewMode, typer.Option(help="基础或只读 Agent 审查。")
+    ] = ReviewMode.BASIC,
     model: Annotated[
         str, typer.Option(envvar="LLM_MODEL", help="百炼模型名称。")
     ] = "qwen3.7-plus",
@@ -95,7 +99,7 @@ def review(
     )
     request = ReviewRequest(repository_id=repository_id, source=source)
     try:
-        report = run_review(directory, request, model=model.strip())
+        report = run_review(directory, request, model=model.strip(), mode=mode)
     except KeyboardInterrupt:
         typer.echo("审查已取消。", err=True)
         raise typer.Exit(130) from None

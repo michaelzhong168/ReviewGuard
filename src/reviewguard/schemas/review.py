@@ -207,6 +207,53 @@ class ReviewTokenUsage(_ReviewContract):
     total_tokens: NonNegativeInt
 
 
+class ReviewMode(StrEnum):
+    """本地审查的执行方式。"""
+
+    BASIC = "basic"
+    AGENT = "agent"
+
+
+class DiffCoverage(_ReviewContract):
+    """初始提示完整纳入的变更文件数。"""
+
+    included_files: NonNegativeInt
+    total_files: PositiveInt
+
+    @model_validator(mode="after")
+    def validate_count(self) -> Self:
+        """完整纳入的文件数不能超过差异文件总数。"""
+        if self.included_files > self.total_files:
+            raise ValueError("覆盖文件数不能超过变更文件总数")
+        return self
+
+
+class ExplorationEvidence(_ReviewContract):
+    """本次工具实际返回的行，侧别引用报告中的固定快照。"""
+
+    tool: Literal["read_file", "search_code", "find_symbol"]
+    location: FindingLocation
+
+
+class ExplorationDetails(_ReviewContract):
+    """探索终态、运行额度消耗和可追溯的工具证据。"""
+
+    stop_reason: Literal[
+        "completed",
+        "step_limit",
+        "tool_call_limit",
+        "context_limit",
+        "timeout",
+        "cancelled",
+    ]
+    model_steps: NonNegativeInt
+    tool_calls: NonNegativeInt
+    context_bytes: NonNegativeInt
+    tool_errors: NonNegativeInt
+    truncated_results: NonNegativeInt
+    evidence: list[ExplorationEvidence]
+
+
 class ReviewReport(_ReviewContract):
     """记录一次审查的请求、固定版本与终态。JSON 必须显式声明版本。"""
 
@@ -218,6 +265,8 @@ class ReviewReport(_ReviewContract):
     findings: list[Finding]
     issue: ReviewIssue | None = None
     usage: ReviewTokenUsage | None = None
+    coverage: DiffCoverage | None = None
+    exploration: ExplorationDetails | None = None
 
     @model_serializer(mode="wrap")
     def _serialize_report(self, serialize: SerializerFunctionWrapHandler):
@@ -225,6 +274,10 @@ class ReviewReport(_ReviewContract):
         fields = serialize(self)
         if self.usage is None:
             fields.pop("usage", None)
+        if self.coverage is None:
+            fields.pop("coverage", None)
+        if self.exploration is None:
+            fields.pop("exploration", None)
         return fields
 
     @model_validator(mode="after")
