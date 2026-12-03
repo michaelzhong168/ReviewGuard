@@ -1,0 +1,106 @@
+{
+  "schema_version": "1.0",
+  "dataset_version": "synthetic-v1",
+  "label_version": "reviewed-v1",
+  "matching": "exact-location-and-severity-v1",
+  "samples": [
+    {
+      "id": "empty-guard",
+      "category": "removed-guard",
+      "language": "python",
+      "source": "reviewguard-synthetic",
+      "base_commit": "ddf3ca21e23442871ab95fe2156c482593ee54f3",
+      "head_commit": "fcf490115a58e5c840f1f504dd964b99d060145a",
+      "base": {
+        "average.py": "def average(values):\n    if not values:\n        return 0\n    return sum(values) / len(values)\n"
+      },
+      "head": {
+        "average.py": "def average(values):\n    return sum(values) / len(values)\n"
+      },
+      "references": [
+        {
+          "id": "empty-division",
+          "severity": "P2",
+          "evidence": "空列表原先返回 0，删除防护后除数为 0。",
+          "location": {
+            "path": "average.py",
+            "side": "base",
+            "start_line": 2,
+            "end_line": 2
+          }
+        }
+      ]
+    },
+    {
+      "id": "label-contract",
+      "category": "cross-file",
+      "language": "python",
+      "source": "reviewguard-synthetic",
+      "base_commit": "10a3490b48bada3b252d27ae9935e21c95165c6d",
+      "head_commit": "91d795d9d4857517b0da1e6bcf1acd74f56de3a2",
+      "base": {
+        "labels.py": "READY = \"ready\"\nBUSY = \"busy\"\n",
+        "consumer.py": "from labels import READY\n\ndef is_ready(payload):\n    return payload[\"status\"] == READY\n\n# The upstream service sends the literal \"ready\".\n"
+      },
+      "head": {
+        "labels.py": "READY = \"prepared\"\nBUSY = \"busy\"\n",
+        "consumer.py": "from labels import READY\n\ndef is_ready(payload):\n    return payload[\"status\"] == READY\n\n# The upstream service sends the literal \"ready\".\n"
+      },
+      "references": [
+        {
+          "id": "wire-label",
+          "severity": "P2",
+          "evidence": "consumer.py 第 4 行比较固定的外部状态，原有 ready 载荷会被拒绝。",
+          "location": {
+            "path": "labels.py",
+            "side": "head",
+            "start_line": 1,
+            "end_line": 1
+          }
+        }
+      ]
+    },
+    {
+      "id": "rename-local",
+      "category": "reviewed-clean",
+      "language": "python",
+      "source": "reviewguard-synthetic",
+      "base_commit": "6b66b00b7719a6bb9e4263d97450911279c45ff4",
+      "head_commit": "570f74857c93f3921b7cab52c40818b6514af885",
+      "base": {
+        "total.py": "def total(values):\n    count = sum(values)\n    return count\n"
+      },
+      "head": {
+        "total.py": "def total(values):\n    subtotal = sum(values)\n    return subtotal\n"
+      },
+      "references": []
+    },
+    {
+      "id": "localized-status",
+      "category": "unicode-branch",
+      "language": "python",
+      "source": "reviewguard-synthetic",
+      "base_commit": "bb9436a4587e6d0cb009ef34c817312e69dbfe62",
+      "head_commit": "edafe0097222546f4bf7faeebefbe6b43fc369ab",
+      "base": {
+        "display.py": "def status_label(ready):\n    return \"已就绪\" if ready else \"处理中\"\n"
+      },
+      "head": {
+        "display.py": "def status_label(ready):\n    return \"处理中\" if ready else \"处理中\"\n"
+      },
+      "references": [
+        {
+          "id": "ready-status",
+          "severity": "P2",
+          "evidence": "ready 为真时应显示已就绪，变更后总显示处理中。",
+          "location": {
+            "path": "display.py",
+            "side": "head",
+            "start_line": 2,
+            "end_line": 2
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -72,7 +72,7 @@ from reviewguard.schemas.review import (
     UnstagedChanges,
     WorktreeSnapshot,
 )
-from reviewguard.schemas.workflow import WorkflowBudget
+from reviewguard.schemas.workflow import WorkflowBudget, WorkflowEvent
 from reviewguard.tools.git import (
     GitError,
     GitOutputLimitError,
@@ -265,11 +265,14 @@ def run_workflow_review(
     max_verification_candidates: int = 4,
     advanced_context: bool = False,
     extensions_path: Path | None = None,
+    compact_verification_context: bool = False,
+    on_workflow_events: Callable[[tuple[WorkflowEvent, ...]], None] | None = None,
 ) -> ReviewReport:
     """在可选的本地 SQLite 检查点上运行或恢复审查。
 
     省略 request 时必须提供数据库和原运行 ID。持久化运行在当前目录范围内
     恢复。恢复沿用原先的模型名、预算和 Git 版本。
+    可选回调在图执行完成后接收运行事件。紧凑验证选项随检查点保存。
     """
     from reviewguard.persistence.workflow import open_workflow_checkpointer
     from reviewguard.workflows.review import WorkflowError, run_review_graph
@@ -325,8 +328,11 @@ def run_workflow_review(
                 budget=budget,
                 verify_findings=verify_findings,
                 advanced_context=advanced_context,
+                compact_verification_context=compact_verification_context,
             )
         assert state.report is not None
+        if on_workflow_events is not None:
+            on_workflow_events(state.events)
         return state.report
 
     return asyncio.run(execute())

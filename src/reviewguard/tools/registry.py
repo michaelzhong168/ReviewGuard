@@ -10,6 +10,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from reviewguard.observability.review import observe_call
 from reviewguard.schemas.model import ToolCall, ToolDefinition
 from reviewguard.schemas.tool import ToolArguments, ToolErrorCode, ToolResult
 
@@ -77,6 +78,13 @@ class ToolRegistry:
 
         工具超时和失败以错误码表示，外部取消向调用者传播。
         """
+        with observe_call("tool") as observed:
+            result = await self._dispatch(call)
+            if observed is not None:
+                observed.failed = result.error is not None
+        return result
+
+    async def _dispatch(self, call: ToolCall) -> ToolResult:
         tool = self._tools.get(call.name)
         if tool is None:
             return ToolResult(call.id, call.name, error=ToolErrorCode.UNKNOWN_TOOL)

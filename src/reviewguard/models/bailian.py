@@ -8,7 +8,15 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 
-from httpx import URL, AsyncByteStream, InvalidURL, Response, SyncByteStream
+from httpx import (
+    URL,
+    AsyncBaseTransport,
+    AsyncByteStream,
+    BaseTransport,
+    InvalidURL,
+    Response,
+    SyncByteStream,
+)
 from openai import (
     APIConnectionError,
     APIStatusError,
@@ -26,6 +34,7 @@ from openai.types.chat import (
 )
 
 from reviewguard.config.settings import ConfigError, ReviewConfig
+from reviewguard.observability.review import observe_call
 from reviewguard.schemas.agent import (
     AgentAssistantMessage,
     AgentHistory,
@@ -166,6 +175,23 @@ class LLMResult:
     usage: TokenUsage | None
 
 
+_transport: ContextVar[BaseTransport | AsyncBaseTransport | None] = ContextVar(
+    "bailian_transport", default=None
+)
+
+
+@contextmanager
+def use_bailian_transport(
+    transport: BaseTransport | AsyncBaseTransport,
+) -> Iterator[None]:
+    """将当前上下文的百炼请求交给调用方提供的 HTTP 传输。"""
+    token = _transport.set(transport)
+    try:
+        yield
+    finally:
+        _transport.reset(token)
+
+
 def generate_text(config: ReviewConfig, *, model: str, prompt: str) -> LLMResult:
     """通过配置中的百炼基础地址同步生成文本。"""
     return _generate(config, model=model, prompt=prompt)
@@ -208,6 +234,7 @@ def _generate(
     messages = _prompt_messages(prompt, system_prompt)
 
     with (
+        observe_call("model"),
         _map_request_errors(),
         _BailianClient(
             api_key=config.api_key.get_secret_value(),
@@ -215,6 +242,11 @@ def _generate(
             timeout=config.timeout_seconds,
             max_retries=0,
             http_client=DefaultHttpxClient(
+                **(
+                    {"transport": transport}
+                    if (transport := _transport.get()) is not None
+                    else {}
+                ),
                 follow_redirects=False,
                 trust_env=False,
                 headers={"Accept-Encoding": "identity"},
@@ -353,13 +385,18 @@ async def _generate_tool_turn(
             }
         )
 
-    with _map_request_errors(tools_enabled=bool(definitions)):
+    with observe_call("model"), _map_request_errors(tools_enabled=bool(definitions)):
         async with _AsyncBailianClient(
             api_key=config.api_key.get_secret_value(),
             base_url=base_url,
             timeout=config.timeout_seconds,
             max_retries=0,
             http_client=DefaultAsyncHttpxClient(
+                **(
+                    {"transport": transport}
+                    if (transport := _transport.get()) is not None
+                    else {}
+                ),
                 follow_redirects=False,
                 trust_env=False,
                 headers={"Accept-Encoding": "identity"},

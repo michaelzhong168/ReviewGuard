@@ -151,3 +151,26 @@ reviewguard --staged --mode verified --extensions /path/to/review-extensions.tom
 ```bash
 uv run --locked pytest -q -W error tests/phase-06
 ```
+
+## Phase 07 · 评测与回归
+
+安装后运行以下入口。内置基准使用四个合成 Python 变更，覆盖删除防护、跨文件契约、中文状态和已审阅的无缺陷变更。
+
+```sh
+uv run --locked reviewguard-eval validate
+uv run --locked reviewguard-eval run --output /tmp/reviewguard-eval.json
+uv run --locked reviewguard-eval gate evals/phase-07/offline-baseline.json /tmp/reviewguard-eval.json
+uv run --locked reviewguard-eval summary /tmp/reviewguard-eval.json
+```
+
+四组使用相同的 Git 提交、标签、模型和公开输入预算。Baseline 用基础审查，Agentic 增加只读探索，Verified 增加独立验证，Optimized 在 Verified 上缩小验证请求。紧凑请求将中文直接编码为 UTF-8，只发送证据 ID、位置和正文。完整快照身份与引用校验仍由应用保存。Python 调用方可用 `run_workflow_review(..., verify_findings=True, compact_verification_context=True)` 开启。
+
+默认离线运行使用真实 Git、OpenAI SDK 和 LangGraph，并在 HTTP 边界重放固定响应。交付基线和 CI 使用此模式。真实百炼评测从已配置的业务空间运行，可重复多次观察波动。
+
+```sh
+uv run --locked --env-file .env reviewguard-eval run --live --repetitions 2 --output /tmp/reviewguard-live.json
+```
+
+真实用量由模型服务返回。可选的 `--pricing` 接收 JSON，字段为 `source`、`currency`、`input_per_million` 和 `output_per_million`。只有已知用量进入估算。配置 `LANGFUSE_BASE_URL`、`LANGFUSE_PUBLIC_KEY` 和 `LANGFUSE_SECRET_KEY` 后，可显式附加 `--langfuse`，上传带运行 ID 的模型、工具与图节点元数据。服务拒绝或暂时不可用时，保留本地结果及观测状态。[Langfuse OTLP 接入说明](https://langfuse.com/docs/observability/get-started#opentelemetry-api)
+
+指标口径、错误分析和验收证据见 [Phase 07 评测报告](evals/phase-07/acceptance.md)。

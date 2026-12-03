@@ -21,6 +21,7 @@ dependencies = [
 
 [project.scripts]
 reviewguard = "reviewguard.cli.main:main"
+reviewguard-eval = "reviewguard.evaluation.cli:main"
 
 [dependency-groups]
 dev = [
