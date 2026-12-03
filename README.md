@@ -41,6 +41,8 @@ uv run --locked pytest -q -W error
 uv build
 ```
 
+测试按路线图放在 `tests/phase-00/` 至 `tests/phase-10/`。测试文件采用 `test_unit_<阶段>_<单元>_<主题>.py`，例如 `tests/phase-01/test_unit_01_07_cli.py` 对应 Unit 01-07。可运行 `uv run --locked pytest -q -W error tests/phase-01` 单独验证 Phase 01。各阶段的专用样本随该阶段存放，共用夹具定义在 `tests/conftest.py`。
+
 Phase 00 工程底座提供配置、Git 和百炼适配器的装配入口 `reviewguard.bootstrap.build_review_resources`。该包可以在无真实凭据的环境导入并运行离线测试。模型调用前，从本地环境提供百炼配置。代码分层和工程约定见 [AGENTS.md](AGENTS.md)。
 
 `reviewguard.bootstrap.run_review` 是单次审查的 Python 入口。传入仓库路径、`ReviewRequest` 和百炼模型名，即可审查暂存变更或显式 base/head，取得可序列化的 `ReviewReport`。有可审查内容时，通过 `uv run --env-file .env` 提供模型配置。空 Diff 可直接返回，模型失败通过报告的阶段和原因码定位。
