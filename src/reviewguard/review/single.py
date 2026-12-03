@@ -186,37 +186,46 @@ def run_once[Changes, Prompt](
         issue = ReviewIssue(stage=stage, code=stop.code, message=str(stop))
         return report(stop.status, issue=issue)
 
+    issue = review_completion_issue(
+        unlocated_findings=unlocated_findings,
+        omitted_changes=prompt.omitted_changes,
+        omission_detail=prompt.omission_detail,
+        exploration=exploration,
+    )
+    return report(
+        ReviewStatus.COMPLETED if issue is None else ReviewStatus.PARTIAL,
+        findings,
+        issue,
+    )
+
+
+def review_completion_issue(
+    *,
+    unlocated_findings: bool,
+    omitted_changes: bool,
+    omission_detail: str,
+    exploration: ExplorationDetails | None,
+) -> ReviewIssue | None:
+    """检查正常完成的审查是否因覆盖或工具限制只能交付部分发现。"""
     if unlocated_findings:
         message = "部分发现无法定位到已审查的变更行"
-        if prompt.omitted_changes:
-            message += "，且部分变更未纳入审查输入" + prompt.omission_detail
-        return report(
-            ReviewStatus.PARTIAL,
-            findings,
-            ReviewIssue(
-                stage="locate", code="finding_location_invalid", message=message
-            ),
+        if omitted_changes:
+            message += "，且部分变更未纳入审查输入" + omission_detail
+        return ReviewIssue(
+            stage="locate", code="finding_location_invalid", message=message
         )
-    if prompt.omitted_changes:
-        return report(
-            ReviewStatus.PARTIAL,
-            findings,
-            ReviewIssue(
-                stage="prompt",
-                code="input_coverage_limited",
-                message="部分变更未纳入审查输入" + prompt.omission_detail,
-            ),
+    if omitted_changes:
+        return ReviewIssue(
+            stage="prompt",
+            code="input_coverage_limited",
+            message="部分变更未纳入审查输入" + omission_detail,
         )
     if exploration is not None and (
         exploration.tool_errors or exploration.truncated_results
     ):
-        return report(
-            ReviewStatus.PARTIAL,
-            findings,
-            ReviewIssue(
-                stage="exploration",
-                code="tool_results_limited",
-                message="部分工具调用失败或结果被截断",
-            ),
+        return ReviewIssue(
+            stage="exploration",
+            code="tool_results_limited",
+            message="部分工具调用失败或结果被截断",
         )
-    return report(ReviewStatus.COMPLETED, findings)
+    return None

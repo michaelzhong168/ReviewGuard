@@ -77,3 +77,25 @@ Agent 可查询差异、文件清单、文本行和搜索结果。整次运行�
 ```sh
 uv run --locked pytest -q -W error tests/phase-02/test_unit_02_08_agent_review.py
 ```
+
+## 运行与恢复 LangGraph 审查
+
+`workflow` 用 LangGraph 分步执行同一套只读审查，输出 v1.0 报告。它沿用 Agent 模式的模型和工具额度，已完成的模型轮次及工具结果可通过 SQLite 检查点继续。
+
+```sh
+reviewguard --base HEAD^ --head HEAD --mode workflow --format json
+reviewguard --staged --mode workflow --checkpoint "$HOME/reviewguard.sqlite" --format json
+reviewguard --checkpoint "$HOME/reviewguard.sqlite" --resume <运行ID> --format json
+```
+
+使用 `--checkpoint` 时，运行 ID 写入 stderr。恢复时从同一工作目录指定原数据库和 ID，沿用原模型、Git 范围和截止时间。默认截止时间为 30 秒，停顿时间计入该时限。固定提交按原 SHA 重新读取。暂存区和工作区的原始内容无法复验时，需新建一次审查。
+
+若中断时模型请求的结果未知，恢复会报告 `model_outcome_unknown`，该请求可能已经计费。已保存的模型结果会继续用于下一节点，已完成的运行可直接读回原报告。模型服务明确返回 HTTP 429 时，每轮最多额外尝试一次，每次尝试都计入六次模型调用的总限额。
+
+数据库可能包含提示正文和代码片段，使用个人目录中的受信文件。数据库和同目录下的 `.lock` 文件权限为当前用户可读写。一个数据库同时用于一次运行。需要清理时，先结束使用该数据库的进程，再移除数据库及其锁文件。
+
+以下离线回归使用真实 Git、LangGraph 和 SQLite，并用替代 HTTP 传输验证百炼 SDK 的接入。恢复用例会在新进程中读取前一进程的检查点。
+
+```sh
+uv run --locked pytest -q -W error tests/phase-03
+```

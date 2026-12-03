@@ -88,7 +88,7 @@ async def run_agent_loop(
     def append(message: AgentMessage) -> None:
         nonlocal context_bytes
         messages.append(message)
-        context_bytes += _json_bytes(message.model_dump(mode="json"))
+        context_bytes += exploration_json_bytes(message.model_dump(mode="json"))
 
     def history() -> AgentHistory:
         return AgentHistory(schema_version="1.0", messages=tuple(messages))
@@ -133,7 +133,9 @@ async def run_agent_loop(
             append(InstructionMessage(role="system", content=system_prompt))
             append(InstructionMessage(role="user", content=prompt))
             definitions = registry.definitions()
-            context_bytes += sum(_json_bytes(asdict(tool)) for tool in definitions)
+            context_bytes += sum(
+                exploration_json_bytes(asdict(tool)) for tool in definitions
+            )
 
             while model_steps < max_steps:
                 await asyncio.sleep(0)
@@ -178,5 +180,6 @@ async def run_agent_loop(
             await asyncio.gather(watcher, return_exceptions=True)
 
 
-def _json_bytes(value: object) -> int:
+def exploration_json_bytes(value: object) -> int:
+    """按探索协议使用紧凑 JSON 的 UTF-8 字节数计费。"""
     return len(json.dumps(value, separators=(",", ":")).encode("utf-8"))

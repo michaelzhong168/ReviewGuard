@@ -212,6 +212,7 @@ class ReviewMode(StrEnum):
 
     BASIC = "basic"
     AGENT = "agent"
+    WORKFLOW = "workflow"
 
 
 class DiffCoverage(_ReviewContract):

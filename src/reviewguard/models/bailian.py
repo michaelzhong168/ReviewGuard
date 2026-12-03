@@ -70,6 +70,10 @@ class LLMRequestError(RuntimeError):
     """网络请求失败，或服务报告生成失败。"""
 
 
+class LLMRateLimitError(LLMRequestError):
+    """服务明确拒绝请求并返回 HTTP 429。"""
+
+
 class LLMTimeoutError(LLMRequestError):
     """请求发送或读取时超过套接字超时。"""
 
@@ -421,6 +425,8 @@ def _map_request_errors(*, tools_enabled: bool = False) -> Iterator[None]:
     except APITimeoutError:
         raise LLMTimeoutError("模型请求超时") from None
     except APIStatusError as error:
+        if error.status_code == 429:
+            raise LLMRateLimitError("模型服务返回 HTTP 429") from None
         if error.status_code == 400 and error.code in _CONTENT_BLOCK_CODES:
             raise LLMRefusalError("模型服务拦截了请求或回复") from None
         if tools_enabled and error.status_code in (400, 404, 422):
