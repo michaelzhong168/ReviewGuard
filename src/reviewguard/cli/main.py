@@ -4,6 +4,7 @@ import sys
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated
+from uuid import uuid4
 
 import typer
 from rich.console import Console
@@ -14,6 +15,7 @@ from reviewguard.schemas.review import (
     BranchComparison,
     CommitRange,
     ReviewMode,
+    ReviewReport,
     ReviewRequest,
     ReviewSource,
     ReviewStatus,
@@ -80,14 +82,42 @@ def review(
         _OutputFormat, typer.Option("--format", help="报告输出格式。")
     ] = _OutputFormat.TERMINAL,
     mode: Annotated[
-        ReviewMode, typer.Option(help="基础或只读 Agent 审查。")
+        ReviewMode, typer.Option(help="基础审查、只读 Agent 或 LangGraph 工作流。")
     ] = ReviewMode.BASIC,
     model: Annotated[
         str, typer.Option(envvar="LLM_MODEL", help="百炼模型名称。")
     ] = "qwen3.7-plus",
+    checkpoint: Annotated[
+        Path | None,
+        typer.Option(help="工作流的本地 SQLite 检查点文件。", dir_okay=False),
+    ] = None,
+    resume: Annotated[
+        str | None, typer.Option(help="从指定检查点恢复原运行 ID。")
+    ] = None,
 ) -> None:
     """审查当前 Git 仓库中选定的变更。"""
-    source = _source(staged=staged, unstaged=unstaged, base=base, head=head)
+    if resume is not None:
+        if (
+            checkpoint is None
+            or staged
+            or unstaged
+            or base is not None
+            or head is not None
+        ):
+            raise typer.BadParameter(
+                "恢复需要 --checkpoint，且使用原运行的 Git 范围。",
+                param_hint="--resume",
+            )
+        if mode == ReviewMode.AGENT:
+            raise typer.BadParameter("恢复仅支持 workflow 模式。", param_hint="--mode")
+        mode = ReviewMode.WORKFLOW
+        source = None
+    else:
+        source = _source(staged=staged, unstaged=unstaged, base=base, head=head)
+        if checkpoint is not None and mode != ReviewMode.WORKFLOW:
+            raise typer.BadParameter(
+                "检查点需要 --mode workflow。", param_hint="--checkpoint"
+            )
     if not model.strip():
         raise typer.BadParameter("模型名称必须为非空字符串。", param_hint="--model")
 
@@ -97,9 +127,17 @@ def review(
     repository_id = (
         directory.name.encode("utf-8", errors="replace").decode().strip() or "."
     )
-    request = ReviewRequest(repository_id=repository_id, source=source)
+    request = (
+        ReviewRequest(repository_id=repository_id, source=source)
+        if source is not None
+        else None
+    )
     try:
-        report = run_review(directory, request, model=model.strip(), mode=mode)
+        if mode == ReviewMode.WORKFLOW:
+            report = _workflow(directory, request, model.strip(), checkpoint, resume)
+        else:
+            assert request is not None
+            report = run_review(directory, request, model=model.strip(), mode=mode)
     except KeyboardInterrupt:
         typer.echo("审查已取消。", err=True)
         raise typer.Exit(130) from None
@@ -114,6 +152,29 @@ def review(
     if report.issue is not None:
         typer.echo(f"{report.issue.message} ({report.issue.code})", err=True)
     raise typer.Exit(_EXIT_CODES[report.status])
+
+
+def _workflow(
+    directory: Path,
+    request: ReviewRequest | None,
+    model: str,
+    checkpoint: Path | None,
+    resume: str | None,
+) -> ReviewReport:
+    from reviewguard.bootstrap import run_workflow_review
+    from reviewguard.persistence.workflow import WorkflowStorageError
+    from reviewguard.workflows.review import WorkflowError
+
+    run_id = resume if resume is not None else uuid4().hex
+    if request is not None and checkpoint is not None:
+        typer.echo(f"工作流运行 ID {run_id}", err=True)
+    try:
+        return run_workflow_review(
+            directory, request, model=model, checkpoint_path=checkpoint, run_id=run_id
+        )
+    except (WorkflowError, WorkflowStorageError) as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(1) from None
 
 
 def main() -> None:

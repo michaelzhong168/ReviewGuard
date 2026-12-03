@@ -5,7 +5,12 @@ from collections.abc import Iterator
 
 from pydantic import ValidationError
 
-from reviewguard.agents.agent_loop import AgentModel, AgentTools, run_agent_loop
+from reviewguard.agents.agent_loop import (
+    AgentModel,
+    AgentTools,
+    StopReason,
+    run_agent_loop,
+)
 from reviewguard.context.review import ReviewPrompt
 from reviewguard.review.exploration_budget import ExplorationBudget
 from reviewguard.review.output import ReviewOutputError
@@ -83,20 +88,37 @@ async def explore_review(
             usages.append(error.usage)
         raise ReviewStageError(error.code, str(error), usage=total_usage()) from None
 
-    summary = result.history.summary()
     return ReviewModelResult(
         "",
         total_usage(),
         findings=result.findings,
-        exploration=ExplorationDetails(
-            stop_reason=result.status,
-            model_steps=result.model_steps,
-            tool_calls=result.usage.tool_calls_started,
-            context_bytes=result.usage.context_bytes,
-            tool_errors=sum(summary.tool_error_counts.values()),
-            truncated_results=summary.truncated_tool_result_count,
-            evidence=list(_evidence(result.history)),
+        exploration=exploration_details(
+            result.history,
+            result.status,
+            result.model_steps,
+            result.usage.tool_calls_started,
+            result.usage.context_bytes,
         ),
+    )
+
+
+def exploration_details(
+    history: AgentHistory,
+    stop_reason: StopReason,
+    model_steps: int,
+    tool_calls: int,
+    context_bytes: int,
+) -> ExplorationDetails:
+    """从同一消息契约提取安全公开的用量和证据位置。"""
+    summary = history.summary()
+    return ExplorationDetails(
+        stop_reason=stop_reason,
+        model_steps=model_steps,
+        tool_calls=tool_calls,
+        context_bytes=context_bytes,
+        tool_errors=sum(summary.tool_error_counts.values()),
+        truncated_results=summary.truncated_tool_result_count,
+        evidence=list(_evidence(history)),
     )
 
 

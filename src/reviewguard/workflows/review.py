@@ -1,0 +1,630 @@
+"""用 LangGraph 编排阶段化的、有界的只读代码审查。"""
+
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import asdict, dataclass
+from time import monotonic, time
+from typing import Literal, TypedDict
+
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.graph.state import CompiledStateGraph
+from langsmith import tracing_context
+from pydantic import TypeAdapter, ValidationError
+
+from reviewguard.agents.agent_loop import AgentTools, exploration_json_bytes
+from reviewguard.context.review import ReviewPrompt
+from reviewguard.review.agent_review import AGENT_INSTRUCTIONS, exploration_details
+from reviewguard.review.single import (
+    PreparedPrompt,
+    ReviewStageError,
+    review_completion_issue,
+)
+from reviewguard.schemas.agent import (
+    AgentAssistantMessage,
+    AgentHistory,
+    AgentMessage,
+    InstructionMessage,
+    ToolResultMessage,
+)
+from reviewguard.schemas.model import ModelTurn, TokenUsage, ToolCall, ToolDefinition
+from reviewguard.schemas.review import (
+    ExplorationDetails,
+    Finding,
+    ReviewIssue,
+    ReviewReport,
+    ReviewRequest,
+    ReviewSnapshot,
+    ReviewStatus,
+    ReviewTokenUsage,
+)
+from reviewguard.schemas.workflow import (
+    RunId,
+    WorkflowBudget,
+    WorkflowEvent,
+    WorkflowNode,
+    WorkflowState,
+    WorkflowStop,
+)
+
+_logger = logging.getLogger(__name__)
+_run_id_type = TypeAdapter(RunId)
+
+
+class WorkflowError(RuntimeError):
+    """检查点不能在当前范围安全继续，消息可公开。"""
+
+
+class _GraphState(TypedDict):
+    state: str
+
+
+@dataclass(frozen=True)
+class WorkflowInput:
+    """由授权 Git 适配器固定的输入与延迟创建的运行资源。"""
+
+    snapshot: ReviewSnapshot
+    digest: str
+    prepare: Callable[[int], PreparedPrompt[ReviewPrompt]]
+    tools: Callable[[], AgentTools] | None
+
+
+@dataclass(frozen=True)
+class WorkflowDependencies:
+    """节点复用的应用接口。"""
+
+    capture: Callable[
+        [ReviewRequest, ReviewSnapshot | None, float], Awaitable[WorkflowInput]
+    ]
+    generate: Callable[
+        [AgentHistory, tuple[ToolDefinition, ...], str, int, float],
+        Awaitable[ModelTurn],
+    ]
+    parse: Callable[[str], list[Finding]]
+    locate: Callable[
+        [list[Finding], ReviewSnapshot, ReviewPrompt], tuple[list[Finding], bool]
+    ]
+    is_cancelled: Callable[[], bool] | None = None
+
+
+def validate_run_id(run_id: str) -> None:
+    """拒绝格式非法的工作流运行 ID。"""
+    try:
+        _run_id_type.validate_python(run_id, strict=True)
+    except ValidationError:
+        raise WorkflowError("工作流运行 ID 无效") from None
+
+
+async def run_review_graph(
+    checkpointer: BaseCheckpointSaver,
+    dependencies: WorkflowDependencies,
+    *,
+    run_id: str,
+    repository_scope: str,
+    request: ReviewRequest | None,
+    model: str,
+    budget: WorkflowBudget,
+    pause_before: tuple[WorkflowNode, ...] = (),
+) -> WorkflowState:
+    """开始审查，或在省略 request 时恢复同一授权范围内的运行。
+
+    恢复沿用已保存的模型名和预算。存在报告时返回原报告。测试可在节点前暂停。
+    """
+    validate_run_id(run_id)
+    nodes = _Nodes(dependencies)
+    graph = nodes.compile(checkpointer, list(pause_before))
+    config = {"configurable": {"thread_id": run_id}, "recursion_limit": 128}
+    with tracing_context(enabled=False):
+        try:
+            checkpoint = await graph.aget_state(config)
+        except (KeyError, TypeError, ValueError):
+            raise WorkflowError("工作流检查点无效，或状态版本不受支持") from None
+        if request is not None:
+            if checkpoint.values:
+                raise WorkflowError("工作流运行 ID 已存在")
+            initial = WorkflowState(
+                schema_version="1",
+                run_id=run_id,
+                repository_scope=repository_scope,
+                request=request,
+                model=model,
+                budget=budget,
+            )
+            result = await graph.ainvoke(
+                {"state": initial.model_dump_json()}, config, durability="sync"
+            )
+        else:
+            if not checkpoint.values:
+                raise WorkflowError("找不到工作流检查点")
+            saved = _decode(checkpoint.values)
+            if saved.run_id != run_id or saved.repository_scope != repository_scope:
+                raise WorkflowError("检查点与当前运行或仓库不匹配")
+            if saved.report is not None:
+                return saved
+            # LangGraph 可能已保存节点输出，还没有提交下一步的完整检查点。
+            # 此时 live 快照含该输出，next 为空，恢复会消费已保存的写入。
+            next_node = checkpoint.next[0] if len(checkpoint.next) == 1 else None
+            pending_output = (
+                not checkpoint.next
+                and len(checkpoint.tasks) == 1
+                and checkpoint.tasks[0].name in nodes.names
+                and checkpoint.tasks[0].result is not None
+            )
+            if next_node not in nodes.names and not pending_output:
+                raise WorkflowError("检查点缺少有效的待执行节点")
+            _log_event(
+                "resume",
+                saved,
+                next_node=next_node,
+                model_steps=saved.model_steps,
+                tool_calls=saved.tool_calls,
+                context_bytes=saved.context_bytes,
+            )
+            nodes.unknown_model_attempt = next_node == "model"
+            if (
+                saved.snapshot is not None
+                and saved.status is None
+                and nodes.limit(saved) is None
+            ):
+                await nodes.restore(saved)
+            result = await graph.ainvoke(None, config, durability="sync")
+    return _decode(result)
+
+
+def _decode(data: _GraphState) -> WorkflowState:
+    try:
+        return WorkflowState.model_validate_json(data["state"])
+    except (ValidationError, KeyError, TypeError):
+        raise WorkflowError("工作流检查点无效，或状态版本不受支持") from None
+
+
+def _log_event(event: str, state: WorkflowState, **fields: object) -> None:
+    try:
+        _logger.info(
+            "review_workflow",
+            extra={
+                "workflow_event": event,
+                "review_run_id": state.run_id,
+                **fields,
+            },
+        )
+    except Exception:  # noqa: BLE001, S110
+        # 日志处理器失败不改变审查结果或检查点。
+        pass
+
+
+class _Nodes:
+    def __init__(self, dependencies: WorkflowDependencies) -> None:
+        self.deps = dependencies
+        self.prompt: ReviewPrompt | None = None
+        self.registry: AgentTools | None = None
+        self.unknown_model_attempt = False
+        self.wall_start = time()
+        self.monotonic_start = monotonic()
+
+    def compile(
+        self, checkpointer: BaseCheckpointSaver, pause_before: list[WorkflowNode]
+    ) -> CompiledStateGraph:
+        graph = StateGraph(_GraphState)
+        for name, fn in self._handlers().items():
+            graph.add_node(name, self._record(name, fn))
+        graph.add_edge(START, "prepare")
+        graph.add_conditional_edges("prepare", _after_prepare)
+        graph.add_conditional_edges("reserve_model", _after_reserve)
+        graph.add_conditional_edges("model", _after_model)
+        graph.add_conditional_edges("tool", _after_tool)
+        graph.add_edge("locate", "report")
+        graph.add_edge("report", END)
+        return graph.compile(checkpointer=checkpointer, interrupt_before=pause_before)
+
+    def _handlers(
+        self,
+    ) -> dict[WorkflowNode, Callable[[WorkflowState], Awaitable[WorkflowState]]]:
+        return {
+            "prepare": self.prepare,
+            "reserve_model": self.reserve_model,
+            "model": self.model,
+            "tool": self.tool,
+            "locate": self.locate,
+            "report": self.report,
+        }
+
+    @property
+    def names(self) -> set[WorkflowNode]:
+        return set(self._handlers())
+
+    def _record(
+        self,
+        name: WorkflowNode,
+        run: Callable[[WorkflowState], Awaitable[WorkflowState]],
+    ) -> Callable[[_GraphState], Awaitable[_GraphState]]:
+        async def execute(data: _GraphState) -> _GraphState:
+            state = _decode(data)
+            started = monotonic()
+            updated = await run(state)
+            event = WorkflowEvent(
+                node=name,
+                elapsed_ms=int((monotonic() - started) * 1000),
+                model_steps=updated.model_steps,
+                tool_calls=updated.tool_calls,
+                context_bytes=updated.context_bytes,
+                status=updated.status,
+                issue_code=(
+                    updated.issue.code
+                    if updated.issue
+                    else "model_rate_limited"
+                    if updated.retry_requested
+                    else None
+                ),
+            )
+            metadata = event.model_dump(mode="json", exclude={"node"})
+            if name == "report" and updated.usage is not None:
+                metadata["token_usage"] = updated.usage.model_dump(mode="json")
+            _log_event(name, updated, **metadata)
+            return {
+                "state": updated.model_copy(
+                    update={"events": (*state.events, event)}
+                ).model_dump_json()
+            }
+
+        return execute
+
+    def remaining(self, budget: WorkflowBudget) -> float:
+        monotonic_now = self.wall_start + (monotonic() - self.monotonic_start)
+        return budget.expires_at - max(time(), monotonic_now)
+
+    def limit(self, state: WorkflowState) -> WorkflowStop | None:
+        if self.deps.is_cancelled is not None and self.deps.is_cancelled():
+            return "cancelled"
+        if self.remaining(state.budget) <= 0:
+            return "timeout"
+        if state.context_bytes > state.budget.max_context_bytes:
+            return "context_limit"
+        return None
+
+    async def restore(self, state: WorkflowState) -> None:
+        try:
+            restored = await self.deps.capture(
+                state.request, state.snapshot, self.remaining(state.budget)
+            )
+            if (
+                restored.snapshot != state.snapshot
+                or restored.digest != state.diff_digest
+            ):
+                raise WorkflowError("原仓库快照已失效，请新建审查")
+            self._load_inputs(restored, state.budget.max_input_bytes)
+            if self.prompt is None or self.registry is None:
+                raise WorkflowError("原仓库快照已失效，请新建审查")
+            saved_instructions = state.history.messages[:2]
+            if saved_instructions != self._instructions(self.prompt):
+                raise WorkflowError("原审查提示版本不兼容，请新建审查")
+        except ReviewStageError:
+            raise WorkflowError("无法复验原仓库快照，请新建审查") from None
+
+    def _load_inputs(
+        self, captured: WorkflowInput, max_input_bytes: int
+    ) -> PreparedPrompt[ReviewPrompt]:
+        prepared = captured.prepare(max_input_bytes - len(AGENT_INSTRUCTIONS.encode()))
+        self.prompt = prepared.payload
+        self.registry = (
+            captured.tools() if self.prompt is not None and captured.tools else None
+        )
+        return prepared
+
+    @staticmethod
+    def _instructions(
+        prompt: ReviewPrompt,
+    ) -> tuple[InstructionMessage, InstructionMessage]:
+        return (
+            InstructionMessage(
+                role="system", content=prompt.system_message + AGENT_INSTRUCTIONS
+            ),
+            InstructionMessage(role="user", content=prompt.user_message),
+        )
+
+    async def prepare(self, state: WorkflowState) -> WorkflowState:
+        if reason := self.limit(state):
+            return _stop(state, reason, stage="capture")
+        try:
+            captured = await self.deps.capture(
+                state.request, None, self.remaining(state.budget)
+            )
+        except ReviewStageError as error:
+            return _fail(state, "capture", error)
+        state = state.model_copy(
+            update={"snapshot": captured.snapshot, "diff_digest": captured.digest}
+        )
+        if reason := self.limit(state):
+            return _stop(state, reason, stage="capture")
+        if captured.tools is None:
+            return state.model_copy(update={"status": ReviewStatus.EMPTY_DIFF})
+        try:
+            prepared = self._load_inputs(captured, state.budget.max_input_bytes)
+        except ReviewStageError as error:
+            return _fail(state, "prompt", error)
+        state = state.model_copy(
+            update={
+                "coverage": prepared.coverage,
+                "omitted_changes": prepared.omitted_changes,
+                "omission_detail": prepared.omission_detail,
+            }
+        )
+        if prepared.payload is None:
+            return state.model_copy(
+                update={
+                    "status": ReviewStatus.PARTIAL,
+                    "issue": ReviewIssue(
+                        stage="prompt",
+                        code="no_reviewable_changes",
+                        message="差异中没有可纳入本次审查的文本变更"
+                        + prepared.omission_detail,
+                    ),
+                }
+            )
+        assert self.registry is not None
+        state = _append(state, *self._instructions(prepared.payload))
+        return state.model_copy(
+            update={
+                "context_bytes": state.context_bytes
+                + sum(
+                    exploration_json_bytes(asdict(tool))
+                    for tool in self.registry.definitions()
+                )
+            }
+        )
+
+    async def reserve_model(self, state: WorkflowState) -> WorkflowState:
+        if reason := self.limit(state):
+            return _stop(state, reason)
+        if state.model_steps >= state.budget.max_model_steps:
+            return _stop(state, "step_limit")
+        if state.retry_requested:
+            # 只重试服务明确拒绝的请求。等待计入原截止时间。
+            await asyncio.sleep(min(0.2, max(self.remaining(state.budget), 0)))
+            if reason := self.limit(state):
+                return _stop(state, reason)
+        return state.model_copy(
+            update={
+                "model_steps": state.model_steps + 1,
+                "retry_requested": False,
+                "retried_turn": state.retry_requested,
+            }
+        )
+
+    async def model(self, state: WorkflowState) -> WorkflowState:
+        if self.unknown_model_attempt:
+            return _fail(
+                state,
+                "model",
+                ReviewStageError(
+                    "model_outcome_unknown",
+                    "中断前的模型请求结果未知，可能已产生用量。请新建审查",
+                ),
+            )
+        if reason := self.limit(state):
+            return _stop(state, reason)
+        assert self.registry is not None
+        try:
+            async with asyncio.timeout(self.remaining(state.budget)):
+                turn = await self.deps.generate(
+                    state.history,
+                    self.registry.definitions(),
+                    state.model,
+                    state.budget.max_output_tokens,
+                    self.remaining(state.budget),
+                )
+            state = state.model_copy(
+                update={"usage": _add_usage(state.usage, turn.usage)}
+            )
+            state = _append(state, AgentAssistantMessage(message=turn.message))
+        except TimeoutError:
+            return _stop(state, "timeout")
+        except ReviewStageError as error:
+            if (
+                error.code == "model_rate_limited"
+                and not state.retried_turn
+                and state.model_steps < state.budget.max_model_steps
+                and self.remaining(state.budget) > 0
+            ):
+                return state.model_copy(update={"retry_requested": True})
+            return _fail(state, "model", error)
+        except ValidationError:
+            return _fail(
+                state,
+                "model",
+                ReviewStageError("agent_history_invalid", "模型工具调用历史无效"),
+            )
+        if reason := self.limit(state):
+            return _stop(state, reason)
+        if turn.finish_reason == "stop":
+            try:
+                findings = tuple(self.deps.parse(turn.message.content or ""))
+            except ReviewStageError as error:
+                return _fail(state, "parse", error)
+            return state.model_copy(
+                update={"stop_reason": "completed", "findings": findings}
+            )
+        if state.model_steps >= state.budget.max_model_steps:
+            return _stop(state, "step_limit")
+        return state
+
+    async def tool(self, state: WorkflowState) -> WorkflowState:
+        if reason := self.limit(state):
+            return _stop(state, reason)
+        if state.tool_calls >= state.budget.max_tool_calls:
+            return _stop(state, "tool_call_limit")
+        assert self.registry is not None
+        calls = _pending(state.history)
+        state = state.model_copy(update={"tool_calls": state.tool_calls + 1})
+        try:
+            async with asyncio.timeout(self.remaining(state.budget)):
+                result = await self.registry.dispatch(calls[0])
+            state = _append(state, ToolResultMessage(result=result))
+        except TimeoutError:
+            return _stop(state, "timeout")
+        except ReviewStageError as error:
+            return _fail(state, "exploration", error)
+        except ValidationError:
+            return _fail(
+                state,
+                "exploration",
+                ReviewStageError("tool_result_invalid", "工具返回了无法记录的结果"),
+            )
+        return _stop(state, reason) if (reason := self.limit(state)) else state
+
+    async def locate(self, state: WorkflowState) -> WorkflowState:
+        if reason := self.limit(state):
+            return _stop(state, reason, stage="locate")
+        assert state.snapshot is not None and self.prompt is not None
+        try:
+            findings, unlocated = self.deps.locate(
+                list(state.findings), state.snapshot, self.prompt
+            )
+            issue = review_completion_issue(
+                unlocated_findings=unlocated,
+                omitted_changes=state.omitted_changes,
+                omission_detail=state.omission_detail,
+                exploration=_exploration(state),
+            )
+        except ReviewStageError as error:
+            return _fail(state, "locate", error)
+        if reason := self.limit(state):
+            return _stop(state, reason, stage="locate")
+        return state.model_copy(
+            update={
+                "findings": tuple(findings),
+                "issue": issue,
+                "status": ReviewStatus.PARTIAL if issue else ReviewStatus.COMPLETED,
+            }
+        )
+
+    async def report(self, state: WorkflowState) -> WorkflowState:
+        assert state.status is not None
+        exploration = _exploration(state)
+        return state.model_copy(
+            update={
+                "report": ReviewReport(
+                    schema_version="1.0",
+                    run_id=state.run_id,
+                    request=state.request,
+                    snapshot=state.snapshot,
+                    usage=state.usage,
+                    status=state.status,
+                    issue=state.issue,
+                    findings=list(state.findings),
+                    exploration=exploration,
+                    coverage=state.coverage
+                    if state.status == ReviewStatus.PARTIAL or exploration
+                    else None,
+                )
+            }
+        )
+
+
+def _append(state: WorkflowState, *messages: AgentMessage) -> WorkflowState:
+    history = AgentHistory(
+        schema_version="1.0", messages=(*state.history.messages, *messages)
+    )
+    added = sum(
+        exploration_json_bytes(message.model_dump(mode="json")) for message in messages
+    )
+    return state.model_copy(
+        update={"history": history, "context_bytes": state.context_bytes + added}
+    )
+
+
+def _pending(history: AgentHistory) -> tuple[ToolCall, ...]:
+    received = 0
+    for entry in reversed(history.messages):
+        if isinstance(entry, ToolResultMessage):
+            received += 1
+        elif isinstance(entry, AgentAssistantMessage):
+            return entry.message.tool_calls[received:]
+    return ()
+
+
+def _add_usage(
+    total: ReviewTokenUsage | None, usage: TokenUsage | ReviewTokenUsage | None
+) -> ReviewTokenUsage | None:
+    if usage is None:
+        return total
+    return ReviewTokenUsage(
+        input_tokens=(total.input_tokens if total else 0) + usage.input_tokens,
+        output_tokens=(total.output_tokens if total else 0) + usage.output_tokens,
+        total_tokens=(total.total_tokens if total else 0) + usage.total_tokens,
+    )
+
+
+def _exploration(state: WorkflowState) -> ExplorationDetails | None:
+    if state.stop_reason is None:
+        return None
+    return exploration_details(
+        state.history,
+        state.stop_reason,
+        state.model_steps,
+        state.tool_calls,
+        state.context_bytes,
+    )
+
+
+def _fail(state: WorkflowState, stage: str, error: ReviewStageError) -> WorkflowState:
+    return state.model_copy(
+        update={
+            "status": ReviewStatus.FAILED,
+            "findings": (),
+            "issue": ReviewIssue(stage=stage, code=error.code, message=str(error)),
+            "usage": _add_usage(state.usage, error.usage),
+        }
+    )
+
+
+def _stop(
+    state: WorkflowState, reason: WorkflowStop, *, stage: str = "exploration"
+) -> WorkflowState:
+    if reason == "cancelled":
+        status = ReviewStatus.CANCELLED
+        issue = ReviewIssue(stage=stage, code="cancelled", message="审查已取消")
+    elif stage == "capture":
+        return _fail(state, stage, ReviewStageError("deadline_exceeded", "审查已到期"))
+    else:
+        status = ReviewStatus.PARTIAL
+        issue = ReviewIssue(
+            stage=stage,
+            code=f"agent_{reason}",
+            message="探索提前停止，尚未取得完整审查结果",
+        )
+    return state.model_copy(
+        update={
+            "status": status,
+            "issue": issue,
+            "stop_reason": reason if state.history.messages else None,
+            "findings": (),
+        }
+    )
+
+
+def _after_prepare(data: _GraphState) -> Literal["report", "reserve_model"]:
+    return "report" if _decode(data).status else "reserve_model"
+
+
+def _after_reserve(data: _GraphState) -> Literal["report", "model"]:
+    return "report" if _decode(data).status else "model"
+
+
+def _after_model(
+    data: _GraphState,
+) -> Literal["report", "locate", "reserve_model", "tool"]:
+    state = _decode(data)
+    if state.status:
+        return "report"
+    if state.stop_reason == "completed":
+        return "locate"
+    return "reserve_model" if state.retry_requested else "tool"
+
+
+def _after_tool(data: _GraphState) -> Literal["report", "tool", "reserve_model"]:
+    state = _decode(data)
+    if state.status:
+        return "report"
+    return "tool" if _pending(state.history) else "reserve_model"

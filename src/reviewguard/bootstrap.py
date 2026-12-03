@@ -3,9 +3,14 @@
 import asyncio
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
+from hashlib import sha256
+from math import isfinite
 from pathlib import Path
-from time import monotonic
+from threading import Event
+from time import monotonic, time
+from typing import TYPE_CHECKING
+from uuid import uuid4
 
 from reviewguard.config.settings import ConfigError, ReviewConfig, load_config
 from reviewguard.context.review import (
@@ -17,6 +22,7 @@ from reviewguard.context.review import (
     build_review_prompt,
 )
 from reviewguard.models.bailian import (
+    LLMRateLimitError,
     LLMRefusalError,
     LLMRequestError,
     LLMResponseError,
@@ -60,6 +66,7 @@ from reviewguard.schemas.review import (
     UnstagedChanges,
     WorktreeSnapshot,
 )
+from reviewguard.schemas.workflow import WorkflowBudget
 from reviewguard.tools.git import (
     GitError,
     GitOutputLimitError,
@@ -73,6 +80,9 @@ from reviewguard.tools.registry import ToolRegistry
 from reviewguard.tools.snapshot_diff import READ_DIFF_PERMISSION, snapshot_diff_tool
 from reviewguard.tools.snapshot_files import READ_FILES_PERMISSION, snapshot_file_tools
 from reviewguard.tools.snapshot_search import SEARCH_PERMISSION, snapshot_search_tools
+
+if TYPE_CHECKING:
+    from reviewguard.workflows.review import WorkflowDependencies
 
 
 @dataclass(frozen=True)
@@ -137,6 +147,17 @@ def run_review(
         return _capture_review_diff(directory, request, remaining)
 
     mode = ReviewMode(mode)
+    if mode == ReviewMode.WORKFLOW:
+        return run_workflow_review(
+            directory,
+            request,
+            model=model,
+            overrides=overrides,
+            timeout_seconds=timeout_seconds,
+            max_input_bytes=max_input_bytes,
+            max_output_tokens=max_output_tokens,
+            is_cancelled=is_cancelled,
+        )
     prompt_limit = max_input_bytes
     if mode == ReviewMode.AGENT:
         prompt_limit -= len(AGENT_INSTRUCTIONS.encode())
@@ -176,9 +197,7 @@ def run_review(
 
                 registry = build_review_tools(
                     diff,
-                    permissions=frozenset(
-                        {READ_DIFF_PERMISSION, READ_FILES_PERMISSION, SEARCH_PERMISSION}
-                    ),
+                    permissions=_REVIEW_TOOL_PERMISSIONS,
                 )
 
                 async def explore() -> ReviewModelResult:
@@ -218,8 +237,146 @@ def run_review(
     )
 
 
+_REVIEW_TOOL_PERMISSIONS = frozenset(
+    {READ_DIFF_PERMISSION, READ_FILES_PERMISSION, SEARCH_PERMISSION}
+)
+
+
+def run_workflow_review(
+    directory: Path,
+    request: ReviewRequest | None,
+    *,
+    model: str,
+    checkpoint_path: Path | None = None,
+    run_id: str | None = None,
+    overrides: Mapping[str, str] | None = None,
+    timeout_seconds: float = 30,
+    max_input_bytes: int = 32 * 1024,
+    max_output_tokens: int = 2048,
+    is_cancelled: Callable[[], bool] | None = None,
+) -> ReviewReport:
+    """在可选的本地 SQLite 检查点上运行或恢复审查。
+
+    省略 request 时必须提供数据库和原运行 ID。持久化运行在当前目录范围内
+    恢复。恢复沿用原先的模型名、预算和 Git 版本。
+    """
+    from reviewguard.persistence.workflow import open_workflow_checkpointer
+    from reviewguard.workflows.review import WorkflowError, run_review_graph
+
+    if request is None and (checkpoint_path is None or run_id is None):
+        raise WorkflowError("恢复需要 SQLite 检查点和原运行 ID")
+    if not model.strip():
+        raise ValueError("模型名必须为非空字符串")
+    if not isfinite(timeout_seconds) or timeout_seconds <= 0:
+        raise ValueError("审查超时必须为有限正数")
+    dependencies = _workflow_dependencies(directory, overrides, is_cancelled)
+    budget = WorkflowBudget(
+        expires_at=time() + timeout_seconds,
+        max_input_bytes=max_input_bytes,
+        max_output_tokens=max_output_tokens,
+    )
+    scope = _workflow_scope(directory)
+
+    async def execute() -> ReviewReport:
+        async with open_workflow_checkpointer(
+            checkpoint_path, existing=request is None
+        ) as checkpointer:
+            state = await run_review_graph(
+                checkpointer,
+                dependencies,
+                request=request,
+                run_id=uuid4().hex if run_id is None else run_id,
+                repository_scope=scope,
+                model=model,
+                budget=budget,
+            )
+        assert state.report is not None
+        return state.report
+
+    return asyncio.run(execute())
+
+
+def _workflow_scope(directory: Path) -> str:
+    path = directory.resolve()
+    metadata = path.stat()
+    return sha256(
+        f"{path}:{metadata.st_dev}:{metadata.st_ino}".encode(errors="surrogateescape")
+    ).hexdigest()
+
+
+def _workflow_dependencies(
+    directory: Path,
+    overrides: Mapping[str, str] | None,
+    is_cancelled: Callable[[], bool] | None = None,
+) -> "WorkflowDependencies":
+    from reviewguard.workflows.review import WorkflowDependencies, WorkflowInput
+
+    async def capture(
+        request: ReviewRequest, fixed: ReviewSnapshot | None, remaining: float
+    ) -> WorkflowInput:
+        cancelled = Event()
+        try:
+            captured = await asyncio.to_thread(
+                _capture_review_diff,
+                directory,
+                request,
+                max(remaining, 1e-9),
+                fixed=fixed,
+                cancel_event=cancelled,
+            )
+        finally:
+            cancelled.set()
+        diff = captured.changes
+        digest = sha256(captured.snapshot.model_dump_json().encode())
+        if diff is None:
+            return WorkflowInput(
+                captured.snapshot,
+                digest.hexdigest(),
+                lambda _: PreparedPrompt(None),
+                None,
+            )
+        for file in diff.files:
+            # 包含行内容、跳过原因和位置，避免树相同但差异解释已改变。
+            digest.update(repr(asdict(file)).encode("utf-8", errors="backslashreplace"))
+        return WorkflowInput(
+            captured.snapshot,
+            digest.hexdigest(),
+            lambda limit: _prepare_review_prompt(diff, limit),
+            lambda: build_review_tools(diff, permissions=_REVIEW_TOOL_PERMISSIONS),
+        )
+
+    async def generate(
+        history: AgentHistory,
+        tools: tuple[ToolDefinition, ...],
+        model: str,
+        max_output_tokens: int,
+        remaining: float,
+    ) -> ModelTurn:
+        with _map_review_model_errors(classify_rate_limit=True):
+            config = load_config(overrides=overrides)
+            config = replace(
+                config,
+                timeout_seconds=min(config.timeout_seconds, max(remaining, 1e-9)),
+            )
+            return await generate_agent_turn(
+                history,
+                tools,
+                config=config,
+                model=model,
+                max_output_tokens=max_output_tokens,
+            )
+
+    return WorkflowDependencies(
+        capture,
+        generate,
+        _parse_review_findings,
+        _locate_review_findings,
+        is_cancelled,
+    )
+
+
 @contextmanager
-def _map_review_model_errors() -> Iterator[None]:
+def _map_review_model_errors(*, classify_rate_limit: bool = False) -> Iterator[None]:
     try:
         yield
     except ConfigError as error:
@@ -229,7 +386,12 @@ def _map_review_model_errors() -> Iterator[None]:
     except LLMToolUnsupportedError as error:
         raise ReviewStageError("model_tools_unsupported", str(error)) from None
     except LLMRequestError as error:
-        raise ReviewStageError("model_request_failed", str(error)) from None
+        code = (
+            "model_rate_limited"
+            if classify_rate_limit and isinstance(error, LLMRateLimitError)
+            else "model_request_failed"
+        )
+        raise ReviewStageError(code, str(error)) from None
     except LLMResponseError as error:
         code = "model_response_invalid"
         if isinstance(error, LLMResponseTooLargeError):
@@ -244,19 +406,32 @@ def _map_review_model_errors() -> Iterator[None]:
 
 
 def _capture_review_diff(
-    directory: Path, request: ReviewRequest, remaining: float
+    directory: Path,
+    request: ReviewRequest,
+    remaining: float,
+    *,
+    fixed: ReviewSnapshot | None = None,
+    cancel_event: Event | None = None,
 ) -> CapturedDiff[GitDiff]:
     try:
-        repository = GitRepository(directory, total_timeout_seconds=remaining)
-        match request.source:
-            case StagedChanges():
-                diff = repository.capture_staged()
-            case UnstagedChanges():
-                diff = repository.capture_unstaged()
-            case BranchComparison(base=base):
-                diff = repository.capture_branch(base)
-            case CommitRange(base=base, head=head):
-                diff = repository.capture_commits(base, head)
+        repository = GitRepository(
+            directory,
+            total_timeout_seconds=remaining,
+            cancel_event=cancel_event,
+        )
+        if fixed is not None and isinstance(fixed.head, CommitSnapshot):
+            assert fixed.base_commit is not None
+            diff = repository.capture_commits(fixed.base_commit, fixed.head.commit_id)
+        else:
+            match request.source:
+                case StagedChanges():
+                    diff = repository.capture_staged()
+                case UnstagedChanges():
+                    diff = repository.capture_unstaged()
+                case BranchComparison(base=base):
+                    diff = repository.capture_branch(base)
+                case CommitRange(base=base, head=head):
+                    diff = repository.capture_commits(base, head)
     except GitTimeoutError as error:
         raise ReviewStageError("git_timeout", str(error)) from None
     except GitOutputLimitError as error:
