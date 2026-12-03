@@ -63,7 +63,10 @@ class ReadFileArguments(ListFilesArguments):
 
 
 def snapshot_file_tools(
-    diff: GitDiff, root: Path
+    diff: GitDiff,
+    root: Path,
+    *,
+    allowed_paths: frozenset[tuple[str, str]] | None = None,
 ) -> tuple[ReadOnlyTool[ListFilesArguments], ReadOnlyTool[ReadFileArguments]]:
     """为已捕获版本提供清单与文本行，输出采用有界 JSON Lines。"""
 
@@ -74,11 +77,18 @@ def snapshot_file_tools(
         )
         yield _record(side=args.side, snapshot=snapshot_source(snapshot))
         for file in files:
+            if (
+                allowed_paths is not None
+                and (args.side, file.path) not in allowed_paths
+            ):
+                continue
             yield _record(path=file.path)
 
     def read_text(
         repository: GitRepository, snapshot: _Snapshot, args: ReadFileArguments
     ) -> str:
+        if allowed_paths is not None and (args.side, args.path) not in allowed_paths:
+            raise ToolExecutionError(ToolErrorCode.FILE_NOT_FOUND)
         allowed = readable_entry(diff, args.side)
         for file in repository.snapshot_files(snapshot):
             if file.path != args.path:

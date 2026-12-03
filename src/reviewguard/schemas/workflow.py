@@ -12,6 +12,7 @@ from pydantic import (
 )
 
 from reviewguard.schemas.agent import AgentHistory
+from reviewguard.schemas.context import ContextManifest
 from reviewguard.schemas.review import (
     Candidate,
     CandidateVerification,
@@ -111,6 +112,8 @@ class WorkflowState(_WorkflowContract):
     report: ReviewReport | None = Field(default=None, repr=False)
     events: tuple[WorkflowEvent, ...] = ()
     verify_findings: bool = False
+    advanced_context: bool = False
+    context: ContextManifest | None = None
     candidates: tuple[Candidate, ...] = Field(default=(), repr=False)
     verification_results: tuple[CandidateVerification, ...] = Field(
         default=(), repr=False
@@ -146,6 +149,7 @@ class WorkflowState(_WorkflowContract):
             or self.report.issue != self.issue
             or self.report.findings != list(self.findings)
             or self.report.usage != self.usage
+            or self.report.context != self.context
         ):
             raise ValueError("检查点和报告的运行状态不一致")
         return self

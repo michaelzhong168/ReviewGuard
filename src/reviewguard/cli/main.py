@@ -91,6 +91,9 @@ def review(
         Path | None,
         typer.Option(help="工作流的本地 SQLite 检查点文件。", dir_okay=False),
     ] = None,
+    advanced_context: Annotated[
+        bool, typer.Option(help="在 verified 模式启用高级上下文与本地静态分析。")
+    ] = False,
     resume: Annotated[
         str | None, typer.Option(help="从指定检查点恢复原运行 ID。")
     ] = None,
@@ -122,6 +125,10 @@ def review(
             raise typer.BadParameter(
                 "检查点需要 --mode workflow 或 verified。", param_hint="--checkpoint"
             )
+    if advanced_context and (resume is not None or mode != ReviewMode.VERIFIED):
+        raise typer.BadParameter(
+            "高级上下文用于新建 verified 审查。", param_hint="--advanced-context"
+        )
     if not model.strip():
         raise typer.BadParameter("模型名称必须为非空字符串。", param_hint="--model")
 
@@ -145,6 +152,7 @@ def review(
                 checkpoint,
                 resume,
                 verify_findings=mode == ReviewMode.VERIFIED,
+                advanced_context=advanced_context,
             )
         else:
             assert request is not None
@@ -173,6 +181,7 @@ def _workflow(
     resume: str | None,
     *,
     verify_findings: bool,
+    advanced_context: bool,
 ) -> ReviewReport:
     from reviewguard.bootstrap import run_workflow_review
     from reviewguard.persistence.workflow import WorkflowStorageError
@@ -189,6 +198,7 @@ def _workflow(
             checkpoint_path=checkpoint,
             run_id=run_id,
             verify_findings=verify_findings,
+            advanced_context=advanced_context,
         )
     except (WorkflowError, WorkflowStorageError) as error:
         typer.echo(str(error), err=True)

@@ -28,6 +28,7 @@ class DiffSkipReason(StrEnum):
     SUBMODULE = "submodule"
     TYPE_CHANGE = "type_change"
     FILTER = "external_filter"
+    CONTEXT_POLICY = "context_policy"
 
 
 @dataclass(frozen=True)

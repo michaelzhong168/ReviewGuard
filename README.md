@@ -117,3 +117,19 @@ Reviewer 与 Verifier 共用默认 30 秒、6 次模型调用、8 次工具调�
 ```sh
 uv run --locked pytest -q -W error tests/phase-04
 ```
+
+## 高级上下文
+
+在独立验证模式中启用 `--advanced-context`，按固定 Git 版本筛选文本，通过 Python Tree-sitter 补充变更窗口、定义、直接导入的定义及关联测试。以相同 base/head 和模型省略该选项即可对照。额外发送给百炼的内容来自被选中的快照，`--format json` 的 `context` 字段记录文件对象、补充片段、裁剪、静态规则、阶段字节用量和估算 Token。供应商返回的实际 Token 继续通过 `usage` 和 `verification.usage` 提供。
+
+```sh
+reviewguard --base HEAD^ --head HEAD --mode verified --advanced-context --format json
+```
+
+常见凭据路径、私钥、生成文件、二进制、非 UTF-8 文本及超过 64 KiB 的文件会从高级上下文中排除。该模式的工具限于筛选后的固定 Diff、文件清单和文件读取。派生正文缓存仅存在于当前进程，最多保留 64 条及 5 分钟。恢复时沿用检查点的模式，并复验原快照及提示。
+
+若要启用静态规则，在 PATH 提供 Semgrep 1.145.0。可通过 `uv tool install --python 3.12 --with pydantic==2.12.5 semgrep==1.145.0` 安装。该规则仅在临时目录内扫描纳入的 Python 快照文本。扫描缺失、超时或失败会记录在报告中，仍可继续模型审查。
+
+```sh
+REVIEWGUARD_TEST_SEMGREP=1 uv run --locked pytest -q -W error tests/phase-05
+```
