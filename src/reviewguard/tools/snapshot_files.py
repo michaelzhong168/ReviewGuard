@@ -8,6 +8,7 @@ from collections.abc import AsyncGenerator, Callable
 from io import StringIO
 from itertools import islice
 from pathlib import Path
+from threading import Event
 from typing import Annotated, Literal
 
 from pydantic import Field, field_validator, model_validator
@@ -175,14 +176,23 @@ async def query_snapshot[T](
 ) -> T:
     """在固定仓库执行有总时限的 Git 查询，映射快照工具错误。"""
 
+    cancel_event = Event()
+
     def run() -> T:
-        repository = GitRepository(root, total_timeout_seconds=timeout_seconds)
+        repository = GitRepository(
+            root, total_timeout_seconds=timeout_seconds, cancel_event=cancel_event
+        )
         if repository.root != root:
             raise ToolExecutionError(ToolErrorCode.EXECUTION_FAILED)
         return query(repository)
 
+    worker = asyncio.create_task(asyncio.to_thread(run))
     try:
-        return await asyncio.to_thread(run)
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        cancel_event.set()
+        await asyncio.gather(worker, return_exceptions=True)
+        raise
     except GitOutputLimitError:
         raise ToolExecutionError(ToolErrorCode.OUTPUT_LIMIT) from None
     except GitTimeoutError:

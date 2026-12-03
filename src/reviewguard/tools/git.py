@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
+from threading import Event
 from time import monotonic
 from types import MappingProxyType
 from typing import BinaryIO
@@ -40,6 +41,10 @@ class GitTimeoutError(GitError):
     """单条 Git 命令超过时限。"""
 
 
+class GitCancelledError(GitError):
+    """当前查询已收到线程取消信号。"""
+
+
 class GitOutputLimitError(GitError):
     """单条 Git 命令的输出超过字节上限。"""
 
@@ -64,6 +69,7 @@ class GitRepository:
 
     timeout_seconds 限制单条命令。可选的 total_timeout_seconds 从定位
     工作树之前起算，并限制当前实例执行的所有命令。
+    cancel_event 可中止后台线程中的 Git 查询。
     """
 
     def __init__(
@@ -73,6 +79,7 @@ class GitRepository:
         timeout_seconds: float = 10,
         max_output_bytes: int = 8 * 1024 * 1024,
         total_timeout_seconds: float | None = None,
+        cancel_event: Event | None = None,
     ) -> None:
         if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
             raise ValueError("Git 超时必须为有限正数")
@@ -87,6 +94,7 @@ class GitRepository:
             if total_timeout_seconds is not None
             else None
         )
+        self._cancel_event = cancel_event
         self._timeout_seconds = timeout_seconds
         self._max_output_bytes = max_output_bytes
         root = self._run(
@@ -570,8 +578,18 @@ class GitRepository:
         deadline = now + self._timeout_seconds
         if self._deadline is not None:
             deadline = min(deadline, self._deadline)
+
+        def wait_interval() -> float:
+            if self._cancel_event is not None and self._cancel_event.is_set():
+                raise GitCancelledError("Git 查询已取消")
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise GitTimeoutError("Git 查询超时")
+            return remaining if self._cancel_event is None else min(remaining, 0.05)
+
         if deadline <= now:
             raise GitTimeoutError("Git 采集已到期")
+        wait_interval()
         try:
             process = subprocess.Popen(
                 [
@@ -603,9 +621,8 @@ class GitRepository:
                 with selectors.DefaultSelector() as selector:
                     selector.register(process.stdout, selectors.EVENT_READ)
                     while True:
-                        remaining = deadline - monotonic()
-                        if remaining <= 0 or not selector.select(remaining):
-                            raise GitTimeoutError("Git 查询超时")
+                        if not selector.select(wait_interval()):
+                            continue
                         chunk = os.read(
                             process.stdout.fileno(),
                             min(65536, self._max_output_bytes + 1 - len(data)),
@@ -615,11 +632,14 @@ class GitRepository:
                         data.extend(chunk)
                         if len(data) > self._max_output_bytes:
                             raise GitOutputLimitError("Git 查询输出超过上限")
-                if process.wait(timeout=max(0, deadline - monotonic())) != 0:
-                    raise failure or GitError("Git 查询失败")
-                return bytes(data)
-            except subprocess.TimeoutExpired:
-                raise GitTimeoutError("Git 查询超时") from None
+                while True:
+                    try:
+                        status = process.wait(timeout=wait_interval())
+                    except subprocess.TimeoutExpired:
+                        continue
+                    if status != 0:
+                        raise failure or GitError("Git 查询失败")
+                    return bytes(data)
             except OSError:
                 raise GitError("无法读取 Git 查询结果") from None
             finally:
