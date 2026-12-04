@@ -88,6 +88,14 @@ from reviewguard.tools.snapshot_files import READ_FILES_PERMISSION, snapshot_fil
 from reviewguard.tools.snapshot_search import SEARCH_PERMISSION, snapshot_search_tools
 
 if TYPE_CHECKING:
+    from contextlib import AbstractAsyncContextManager
+    from uuid import UUID
+
+    from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+
+    from reviewguard.config.service import ServiceSettings
+    from reviewguard.persistence.service import TaskRun
+    from reviewguard.service_resources import ServiceResources
     from reviewguard.workflows.review import WorkflowDependencies
 
 
@@ -759,3 +767,95 @@ def _report_usage(usage: TokenUsage | None) -> ReviewTokenUsage | None:
         output_tokens=usage.output_tokens,
         total_tokens=usage.total_tokens,
     )
+
+
+def build_service(settings: "ServiceSettings") -> "ServiceResources":
+    """Assemble API, PostgreSQL and Celery around the existing LangGraph review."""
+    from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+    from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
+    from psycopg.conninfo import make_conninfo
+
+    from reviewguard.api.service import ServiceAPI, create_app
+    from reviewguard.integrations.github.service import GitHubApp
+    from reviewguard.persistence.service import PostgresTasks
+    from reviewguard.service_resources import ServiceResources
+    from reviewguard.tools.github_snapshot import fetch_pull_snapshot
+    from reviewguard.worker.celery_app import create_celery
+    from reviewguard.worker.service import ReviewWorker
+    from reviewguard.workflows.review import run_review_graph
+
+    dsn = make_conninfo(settings.database_url, connect_timeout=5)
+    tasks = PostgresTasks(dsn)
+    github = GitHubApp(settings.app_id, settings.private_key, model=settings.model)
+
+    def checkpointer() -> "AbstractAsyncContextManager[AsyncPostgresSaver]":
+        return AsyncPostgresSaver.from_conn_string(
+            dsn,
+            serde=JsonPlusSerializer(
+                allowed_json_modules=(), allowed_msgpack_modules=()
+            ),
+        )
+
+    def migrate() -> None:
+        async def migrate_graph() -> None:
+            async with checkpointer() as saver:
+                await saver.setup()
+
+        tasks.migrate()
+        asyncio.run(migrate_graph())
+
+    def review(run: "TaskRun", token: str) -> ReviewReport:
+        snapshot = run.task.snapshot
+
+        async def execute() -> ReviewReport:
+            with fetch_pull_snapshot(snapshot, token) as (directory, merge_base):
+                dependencies = _workflow_dependencies(directory, None, run.is_cancelled)
+                scope = f"github:{snapshot.installation_id}:{snapshot.repository_id}"
+                request = ReviewRequest(
+                    repository_id=scope,
+                    source=CommitRange(
+                        kind="commits", base=merge_base, head=snapshot.head_sha
+                    ),
+                )
+                async with checkpointer() as saver:
+                    config = {"configurable": {"thread_id": run.task.id.hex}}
+                    existing = await saver.aget_tuple(config)
+                    state = await run_review_graph(
+                        saver,
+                        dependencies,
+                        request=request if existing is None else None,
+                        run_id=run.task.id.hex,
+                        repository_scope=scope,
+                        model=snapshot.model,
+                        budget=WorkflowBudget(
+                            expires_at=time() + 60,
+                            max_input_bytes=32 * 1024,
+                            max_output_tokens=2048,
+                        ),
+                        verify_findings=True,
+                    )
+                assert state.report is not None
+                return state.report
+
+        return asyncio.run(execute())
+
+    worker = ReviewWorker(
+        tasks,
+        github,
+        review,
+        frozenset(policy.scope for policy in settings.repositories),
+        frozenset(policy.scope for policy in settings.repositories if policy.publish),
+    )
+    celery = create_celery(settings.broker_url, worker.process)
+
+    def dispatch_one() -> bool:
+        def send(task_id: "UUID") -> None:
+            celery.send_task("reviewguard.review", args=[str(task_id)], retry=False)
+
+        return tasks.dispatch_one(send)
+
+    api = create_app(
+        ServiceAPI(tasks, github, settings.repositories),
+        webhook_secret=settings.webhook_secret,
+    )
+    return ServiceResources(api, celery, migrate, dispatch_one)

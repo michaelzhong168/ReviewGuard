@@ -174,3 +174,34 @@ uv run --locked --env-file .env reviewguard-eval run --live --repetitions 2 --ou
 真实用量由模型服务返回。可选的 `--pricing` 接收 JSON，字段为 `source`、`currency`、`input_per_million` 和 `output_per_million`。只有已知用量进入估算。配置 `LANGFUSE_BASE_URL`、`LANGFUSE_PUBLIC_KEY` 和 `LANGFUSE_SECRET_KEY` 后，可显式附加 `--langfuse`，上传带运行 ID 的模型、工具与图节点元数据。服务拒绝或暂时不可用时，保留本地结果及观测状态。[Langfuse OTLP 接入说明](https://langfuse.com/docs/observability/get-started#opentelemetry-api)
 
 指标口径、错误分析和验收证据见 [Phase 07 评测报告](evals/phase-07/acceptance.md)。
+
+## Phase 08 · GitHub App 和任务服务
+
+服务需要 PostgreSQL 16+、Redis 7+ 和 GitHub App。授予 App **Contents: Read** 和 **Pull requests: Read**，订阅 **Pull request** 事件并安装到选定仓库。启用发布的安装需要 **Pull requests: Write**。Webhook 指向服务的 HTTPS 地址 `/v1/github/webhook`，选择 JSON 格式并设置独立的 Webhook 密钥。
+
+在运行环境或被忽略的 `.env` 配置 `.env.example` 中的服务字段和百炼配置。数据库 URL 使用 PostgreSQL DSN，broker URL 使用 Redis DSN。将 App 私钥和仓库授权文件保存在服务用户私有目录。授权文件是 JSON 数组，每项包含 `installation_id`、`repository_id`、`api_token` 和可选的 `publish`（默认 `false`）。每个仓库使用独立的至少 32 字符随机字母数字凭据。修改授权配置后重启 API 和工作器。安装权限在接收、读取、执行和发布时重新核验。
+
+```json
+[
+  {"installation_id": 123, "repository_id": 456, "api_token": "<填入随机凭据>", "publish": false}
+]
+```
+
+```sh
+uv sync --locked
+uv run --locked --env-file .env reviewguard-service migrate
+# 分别运行以下三个进程
+uv run --locked --env-file .env reviewguard-service serve
+uv run --locked --env-file .env reviewguard-service dispatch
+uv run --locked --env-file .env reviewguard-service worker
+```
+
+`/docs` 提供 OpenAPI 说明。API 使用 `Authorization: Bearer …`。向 `POST /v1/tasks` 提交安装 ID、仓库 ID 和 PR 编号，接收任务 ID；再通过 `GET /v1/tasks/{id}` 查询状态，`GET /v1/tasks/{id}/report` 获取报告和预览，`POST /v1/tasks/{id}/cancel` 取消待处理任务。重复提交同一安装、仓库、版本和审查策略返回已有任务。任务遇到旧版本标为 `stale`，已保存的报告可追溯。报告和检查点按仓库代码管理，Redis 消息只携带任务 ID。
+
+发布使用显式的 PR head 和一条 GitHub Review。写入前重新校验 base、head 和写权限。只有独立验证确认且 GitHub 补丁仍可定位的发现进入行内评论，其余纳入报告。GitHub 在校验后仍可收到新提交，GitHub Review 继续锚定旧提交，任务查询会显示 `stale`。响应丢失或工作器在写入前后终止时，任务保留 `unknown`，后台按任务标识、App 身份和提交对账。若 GitHub 始终查不到对应 Review，任务保留该状态供运营核查。
+
+```sh
+uv run --locked pytest -q -W error tests/phase-08
+```
+
+将 `REVIEWGUARD_TEST_POSTGRES` 和 `REVIEWGUARD_TEST_REDIS` 分别指向专用测试数据库和 Redis 实例可启用真实依赖验收。GitHub 实测应使用授权测试仓库，先在预览模式核对报告中的 head 和侧别，再在该仓库开启发布，推送一个新提交并核对 GitHub Review。重投同一事件核对任务及 Review 数量。撤销授权、取消任务和推送更晚提交分别核对安全停止与过期状态。
