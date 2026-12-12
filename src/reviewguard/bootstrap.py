@@ -1,8 +1,7 @@
 """为不同应用入口装配 Git、模型适配器与审查用例。"""
 
 import asyncio
-from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
 from math import isfinite
@@ -18,7 +17,7 @@ from reviewguard.config.extensions import (
     Extensions,
     load_extensions,
 )
-from reviewguard.config.settings import ConfigError, ReviewConfig, load_config
+from reviewguard.config.settings import ReviewConfig, load_config
 from reviewguard.context.review import (
     DiffLine,
     DiffLineLocation,
@@ -26,21 +25,6 @@ from reviewguard.context.review import (
     PromptBudgetError,
     ReviewPrompt,
     build_review_prompt,
-)
-from reviewguard.models.bailian import (
-    LLMRateLimitError,
-    LLMRefusalError,
-    LLMRequestError,
-    LLMResponseError,
-    LLMResponseTooLargeError,
-    LLMResult,
-    LLMTimeoutError,
-    LLMToolUnsupportedError,
-    LLMTruncatedError,
-    TokenUsage,
-    generate_agent_turn,
-    generate_json,
-    generate_text,
 )
 from reviewguard.review.agent_review import AGENT_INSTRUCTIONS, explore_review
 from reviewguard.review.findings import NormalizedFindings, normalize_findings
@@ -67,7 +51,6 @@ from reviewguard.schemas.review import (
     ReviewReport,
     ReviewRequest,
     ReviewSnapshot,
-    ReviewTokenUsage,
     StagedChanges,
     UnstagedChanges,
     WorktreeSnapshot,
@@ -94,6 +77,7 @@ if TYPE_CHECKING:
     from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
     from reviewguard.config.service import ServiceSettings
+    from reviewguard.models.bailian import LLMResult
     from reviewguard.persistence.service import TaskRun
     from reviewguard.service_resources import ServiceResources
     from reviewguard.workflows.review import WorkflowDependencies
@@ -106,8 +90,10 @@ class ReviewResources:
     repository: GitRepository
     model_config: ReviewConfig
 
-    def generate(self, *, model: str, prompt: str) -> LLMResult:
+    def generate(self, *, model: str, prompt: str) -> "LLMResult":
         """使用装配时加载的模型配置生成文本。"""
+        from reviewguard.models.bailian import generate_text
+
         return generate_text(self.model_config, model=model, prompt=prompt)
 
 
@@ -191,47 +177,23 @@ def run_review(
     ) -> ReviewModelResult:
         prompt, diff = payload
         deadline = monotonic() + remaining
-        with _map_review_model_errors():
-            config = load_config(overrides=overrides)
-            config = replace(
-                config, timeout_seconds=min(config.timeout_seconds, remaining)
+        from reviewguard.models.reviewer import ReviewModel
+
+        reviewer = ReviewModel.load(
+            model, max_output_tokens, overrides, deadline - monotonic()
+        )
+        if mode == ReviewMode.BASIC:
+            return reviewer.review(prompt)
+
+        registry = build_review_tools(diff, permissions=_REVIEW_TOOL_PERMISSIONS)
+        return asyncio.run(
+            explore_review(
+                prompt,
+                model=reviewer.turn,
+                registry=registry,
+                timeout_seconds=max(deadline - monotonic(), 1e-9),
             )
-            if mode == ReviewMode.AGENT:
-
-                async def turn(
-                    history: AgentHistory, tools: tuple[ToolDefinition, ...]
-                ) -> ModelTurn:
-                    with _map_review_model_errors():
-                        return await generate_agent_turn(
-                            history,
-                            tools,
-                            config=config,
-                            model=model,
-                            max_output_tokens=max_output_tokens,
-                        )
-
-                registry = build_review_tools(
-                    diff,
-                    permissions=_REVIEW_TOOL_PERMISSIONS,
-                )
-
-                async def explore() -> ReviewModelResult:
-                    return await explore_review(
-                        prompt,
-                        model=turn,
-                        registry=registry,
-                        timeout_seconds=max(deadline - monotonic(), 1e-9),
-                    )
-
-                return asyncio.run(explore())
-            result = generate_json(
-                config,
-                model=model,
-                system_prompt=prompt.system_message,
-                prompt=prompt.user_message,
-                max_output_tokens=max_output_tokens,
-            )
-        return ReviewModelResult(result.text, _report_usage(result.usage))
+        )
 
     def locate(
         findings: list[Finding],
@@ -518,19 +480,13 @@ def _workflow_dependencies(
         max_output_tokens: int,
         remaining: float,
     ) -> ModelTurn:
-        with _map_review_model_errors(classify_rate_limit=True):
-            config = load_config(overrides=overrides)
-            config = replace(
-                config,
-                timeout_seconds=min(config.timeout_seconds, max(remaining, 1e-9)),
-            )
-            return await generate_agent_turn(
-                history,
-                tools,
-                config=config,
-                model=model,
-                max_output_tokens=max_output_tokens,
-            )
+        deadline = monotonic() + remaining
+        from reviewguard.models.reviewer import ReviewModel
+
+        reviewer = ReviewModel.load(
+            model, max_output_tokens, overrides, deadline - monotonic()
+        )
+        return await reviewer.turn(history, tools, classify_rate_limit=True)
 
     return WorkflowDependencies(
         capture,
@@ -540,36 +496,6 @@ def _workflow_dependencies(
         is_cancelled,
         _normalize_review_findings,
     )
-
-
-@contextmanager
-def _map_review_model_errors(*, classify_rate_limit: bool = False) -> Iterator[None]:
-    try:
-        yield
-    except ConfigError as error:
-        raise ReviewStageError("model_configuration_invalid", str(error)) from None
-    except LLMTimeoutError as error:
-        raise ReviewStageError("model_timeout", str(error)) from None
-    except LLMToolUnsupportedError as error:
-        raise ReviewStageError("model_tools_unsupported", str(error)) from None
-    except LLMRequestError as error:
-        code = (
-            "model_rate_limited"
-            if classify_rate_limit and isinstance(error, LLMRateLimitError)
-            else "model_request_failed"
-        )
-        raise ReviewStageError(code, str(error)) from None
-    except LLMResponseError as error:
-        code = "model_response_invalid"
-        if isinstance(error, LLMResponseTooLargeError):
-            code = "model_response_too_large"
-        elif isinstance(error, LLMTruncatedError):
-            code = "model_truncated"
-        elif isinstance(error, LLMRefusalError):
-            code = "model_refused"
-        raise ReviewStageError(
-            code, str(error), usage=_report_usage(error.usage)
-        ) from None
 
 
 def _capture_review_diff(
@@ -756,16 +682,6 @@ def _normalize_review_findings(
         snapshot=snapshot,
         diff_locations=diff_locations,
         changed_locations=changed_locations,
-    )
-
-
-def _report_usage(usage: TokenUsage | None) -> ReviewTokenUsage | None:
-    if usage is None:
-        return None
-    return ReviewTokenUsage(
-        input_tokens=usage.input_tokens,
-        output_tokens=usage.output_tokens,
-        total_tokens=usage.total_tokens,
     )
 
 

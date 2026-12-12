@@ -1,6 +1,8 @@
 """经本地命令、真实 Git 与 SDK 替换传输验证审查入口。"""
 
 import json
+import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import Mock
@@ -345,3 +347,58 @@ def test_cli_reports_model_response_size_limit(
     assert report.issue is not None and report.issue.code == "model_response_too_large"
     assert report.issue.code in result.stderr
     transport.assert_called_once()
+
+
+def test_review_another_repository_from_launcher_directory(
+    review_repo: Path, monkeypatch: pytest.MonkeyPatch, transport: Mock
+) -> None:
+    monkeypatch.chdir(review_repo.parent)
+    transport.return_value = _model_response([])
+    result = runner.invoke(
+        app, ["--repo", review_repo.name, "--staged", "--format", "json"]
+    )
+
+    assert result.exit_code == 0, result.output
+    report = ReviewReport.model_validate_json(result.stdout)
+    assert report.request.repository_id == review_repo.name
+    assert Path.cwd() == review_repo.parent
+    transport.assert_called_once()
+    payload = json.loads(transport.call_args.args[0].content)
+    assert "index-only" in payload["messages"][1]["content"]
+    assert "worktree-only" not in payload["messages"][1]["content"]
+
+
+def test_invalid_repository_path_never_falls_back_to_cwd(
+    review_repo: Path, transport: Mock
+) -> None:
+    for path in ("missing", "sample.txt"):
+        result = runner.invoke(app, ["--repo", path, "--staged"])
+        assert result.exit_code == 2
+        assert not result.stdout
+    transport.assert_not_called()
+
+
+def test_empty_review_does_not_import_sdk(repository_path: Path) -> None:
+    # 在独立解释器中从安装入口运行，避免 pytest 夹具预先导入 SDK。
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            """
+import sys
+from reviewguard.cli.main import main
+try:
+    main()
+finally:
+    assert "openai" not in sys.modules
+""",
+            "--staged",
+            "--format",
+            "json",
+        ],
+        cwd=repository_path,
+        capture_output=True,
+        check=True,
+    )
+    assert json.loads(result.stdout)["status"] == "empty_diff"

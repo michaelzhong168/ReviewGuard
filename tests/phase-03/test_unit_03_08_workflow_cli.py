@@ -241,10 +241,15 @@ def test_empty_diff_can_use_sqlite_without_model_configuration(
 ) -> None:
     monkeypatch.delenv("DASHSCOPE_API_KEY", raising=False)
     monkeypatch.delenv("LLM_BASE_URL", raising=False)
-    checkpoint = str(repository_path / "checkpoint.sqlite")
+    launcher = repository_path / "launcher"
+    launcher.mkdir()
+    monkeypatch.chdir(launcher)
+    checkpoint = "checkpoint.sqlite"
     result = _runner.invoke(
         app,
         [
+            "--repo",
+            "..",
             "--staged",
             "--mode",
             "workflow",
@@ -258,9 +263,12 @@ def test_empty_diff_can_use_sqlite_without_model_configuration(
     report = ReviewReport.model_validate_json(result.stdout)
     assert report.status == ReviewStatus.EMPTY_DIFF
     assert report.run_id in result.stderr
+    assert Path(checkpoint).is_file()
     resumed = _runner.invoke(
         app,
         [
+            "--repo",
+            str(repository_path),
             "--checkpoint",
             checkpoint,
             "--resume",

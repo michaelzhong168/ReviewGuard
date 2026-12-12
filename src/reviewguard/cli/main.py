@@ -63,6 +63,16 @@ def _source(
 
 @app.command()
 def review(
+    repo: Annotated[
+        Path | None,
+        typer.Option(
+            help="待审查的本地 Git 仓库目录，默认使用当前目录。",
+            exists=True,
+            file_okay=False,
+            readable=True,
+            resolve_path=True,
+        ),
+    ] = None,
     staged: Annotated[
         bool, typer.Option("--staged", help="比较 HEAD 与暂存区。", show_default=False)
     ] = False,
@@ -102,7 +112,7 @@ def review(
         str | None, typer.Option(help="从指定检查点恢复原运行 ID。")
     ] = None,
 ) -> None:
-    """审查当前 Git 仓库中选定的变更。"""
+    """使用百炼审查本地 Git 变更。选中的代码片段会发送至配置的模型服务。"""
     if resume is not None:
         if (
             checkpoint is None
@@ -142,7 +152,7 @@ def review(
 
     from reviewguard.bootstrap import run_review
 
-    directory = Path.cwd()
+    directory = repo if repo is not None else Path.cwd()
     repository_id = (
         directory.name.encode("utf-8", errors="replace").decode().strip() or "."
     )

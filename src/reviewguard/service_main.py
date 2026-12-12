@@ -3,13 +3,6 @@
 import argparse
 from time import sleep
 
-import psycopg
-import uvicorn
-from kombu.exceptions import OperationalError
-
-from reviewguard.bootstrap import build_service
-from reviewguard.config.service import ServiceSettings
-
 
 def main() -> None:
     """Run one service process using configuration from the environment."""
@@ -19,6 +12,19 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--concurrency", type=int, default=1)
     args = parser.parse_args()
+    try:
+        import psycopg
+        import uvicorn
+        from kombu.exceptions import OperationalError
+
+        from reviewguard.bootstrap import build_service
+        from reviewguard.config.service import ServiceSettings
+    except ModuleNotFoundError as error:
+        if error.name not in {"psycopg", "uvicorn", "kombu"}:
+            raise
+        parser.error(
+            "请安装 reviewguard[service]，或运行 uv run --extra service reviewguard-service …"
+        )
     try:
         settings = ServiceSettings.from_env()
     except ValueError as error:

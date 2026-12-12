@@ -22,6 +22,7 @@ jobs:
       - run: uv run --locked ruff check .
       - run: uv run --locked ruff format --check .
       - run: uv run --locked pytest -q -W error
+      - run: uv run --locked --extra service pytest -q -W error tests/phase-08
       - run: |
           uv run --locked reviewguard-eval validate
           uv run --locked reviewguard-eval run --output "$RUNNER_TEMP/phase-07.json"
@@ -30,7 +31,7 @@ jobs:
       - run: |
           stage="$RUNNER_TEMP/reviewguard-wheel"
           mkdir -p "$stage"
-          UV_PROJECT_ENVIRONMENT="$stage/venv" uv sync --locked --no-install-project
+          UV_PROJECT_ENVIRONMENT="$stage/venv" uv sync --locked --extra service --no-install-project
           uv pip install --no-deps --python "$stage/venv/bin/python" dist/*.whl
           cp -R tests "$stage/tests"
           cd "$stage"

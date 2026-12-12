@@ -1456,22 +1456,26 @@ version = "0.0.0"
 source = { editable = "." }
 dependencies = [
     { name = "aiosqlite" },
-    { name = "celery", extra = ["redis"] },
-    { name = "fastapi" },
     { name = "httpx" },
     { name = "langgraph" },
     { name = "langgraph-checkpoint" },
-    { name = "langgraph-checkpoint-postgres" },
     { name = "langgraph-checkpoint-sqlite" },
     { name = "langsmith" },
     { name = "openai" },
-    { name = "psycopg", extra = ["binary", "pool"] },
     { name = "pydantic" },
-    { name = "pygithub" },
     { name = "rich" },
     { name = "tree-sitter" },
     { name = "tree-sitter-python" },
     { name = "typer" },
+]
+
+[package.optional-dependencies]
+service = [
+    { name = "celery", extra = ["redis"] },
+    { name = "fastapi" },
+    { name = "langgraph-checkpoint-postgres" },
+    { name = "psycopg", extra = ["binary", "pool"] },
+    { name = "pygithub" },
     { name = "uvicorn" },
 ]
 
@@ -1484,24 +1488,25 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "aiosqlite", specifier = ">=0.22,<1" },
-    { name = "celery", extras = ["redis"], specifier = ">=5.5,<6" },
-    { name = "fastapi", specifier = ">=0.115,<1" },
+    { name = "celery", extras = ["redis"], marker = "extra == 'service'", specifier = ">=5.5,<6" },
+    { name = "fastapi", marker = "extra == 'service'", specifier = ">=0.115,<1" },
     { name = "httpx", specifier = ">=0.28,<1" },
     { name = "langgraph", specifier = ">=1.2.25,<2" },
     { name = "langgraph-checkpoint", specifier = ">=4.3.2,<5" },
-    { name = "langgraph-checkpoint-postgres", specifier = ">=3,<4" },
+    { name = "langgraph-checkpoint-postgres", marker = "extra == 'service'", specifier = ">=3,<4" },
     { name = "langgraph-checkpoint-sqlite", specifier = ">=3,<4" },
     { name = "langsmith", specifier = ">=0.16.6,<1" },
     { name = "openai", specifier = ">=2,<3" },
-    { name = "psycopg", extras = ["binary", "pool"], specifier = ">=3.2,<4" },
+    { name = "psycopg", extras = ["binary", "pool"], marker = "extra == 'service'", specifier = ">=3.2,<4" },
     { name = "pydantic", specifier = ">=2.12,<3" },
-    { name = "pygithub", specifier = ">=2.8,<3" },
+    { name = "pygithub", marker = "extra == 'service'", specifier = ">=2.8,<3" },
     { name = "rich", specifier = ">=13,<16" },
     { name = "tree-sitter", specifier = ">=0.25,<0.26" },
     { name = "tree-sitter-python", specifier = ">=0.25,<0.26" },
     { name = "typer", specifier = ">=0.23,<1" },
-    { name = "uvicorn", specifier = ">=0.30,<1" },
+    { name = "uvicorn", marker = "extra == 'service'", specifier = ">=0.30,<1" },
 ]
+provides-extras = ["service"]
 
 [package.metadata.requires-dev]
 dev = [
